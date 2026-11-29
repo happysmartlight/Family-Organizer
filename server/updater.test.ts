@@ -278,4 +278,52 @@ describe("hộp thư với dịch vụ cập nhật", () => {
     expect(parseEnv(fs.readFileSync(path.join(upd, "request.env"), "utf8"))).toMatchObject({ action: "app_restart", app: "kidtube" });
     vi.unstubAllEnvs();
   });
+
+  it("Văn phòng ảo HSL: chỉ hiện khi đặt HSL_OFFICE_URL; dùng giao kèo git, hiện cảnh báo viết sẵn của app", async () => {
+    vi.stubEnv("HUB_TOKEN", "t".repeat(64));
+    vi.stubEnv("KIDTUBE_URL", "http://lan:8477");
+    const calls: { url: string; method: string; auth: string | null; body: string | null }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        const headers = (init.headers || {}) as Record<string, string>;
+        calls.push({ url: String(url), method: init.method || "GET", auth: headers.Authorization ?? null, body: (init.body as string) ?? null });
+        const u = new URL(String(url));
+        if (u.pathname === "/api/health") return Response.json({ ok: true, version: "0.1.0", commit: "26c625a" });
+        if (u.pathname === "/api/admin/update")
+          return Response.json({
+            running: { version: "0.1.0", commit: "26c625a0", commitShort: "26c625a", builtAt: null },
+            updater: { installed: true, online: true, phase: "idle", pendingRequest: false, heartbeatAt: "x", repoOk: true, repoDir: "/root/hsl-virtual-office", repoError: null },
+            repo: { headShort: "26c625a", dirty: false, behind: 1, pending: [{ short: "c3", subject: "Thêm nhân viên pháp lý" }], checkedAt: "2026-11-29T00:00:00Z", fetchError: null },
+            deployedCommit: "26c625a0",
+            lastRun: null,
+            log: null,
+            // KidTube không gửi `messages`; hai trường của KidTube ở đây bằng 0/false nên không sinh cảnh báo.
+            warnings: { activeKidSessions: 0, downloadRunning: false, messages: ["Đang có 1 việc chạy hoặc chờ — cập nhật sẽ làm gián đoạn."] }
+          });
+        return Response.json({ ok: true });
+      })
+    );
+    writeState({ heartbeat: now(), phase: "idle", script_version: 3, apps: "kidtube hsl-office" });
+    vi.resetModules();
+    let apps = await import("./apps.js");
+    expect(apps.managedApps().map(a => a.id)).toEqual(["kidtube"]); // chưa đặt URL thì ẩn
+
+    vi.stubEnv("HSL_OFFICE_URL", "http://lan:3020/");
+    vi.stubEnv("HSL_OFFICE_PUBLIC_URL", "https://pi.ts.net:3020");
+    vi.resetModules();
+    apps = await import("./apps.js");
+    const office = (await apps.getAppsOverview()).apps.find(a => a.id === "hsl-office")!;
+    expect(office).toMatchObject({ name: "Văn phòng ảo HSL", kind: "git", publicUrl: "https://pi.ts.net:3020", control: "ok", canRestart: true, health: { ok: true, version: "0.1.0" } });
+    expect(office.update).toMatchObject({ current: "26c625a", available: { title: "1 thay đổi mới" }, blockers: [], busy: false, updaterOnline: true });
+    expect(office.update!.warnings).toEqual(["Đang có 1 việc chạy hoặc chờ — cập nhật sẽ làm gián đoạn."]);
+    expect(calls.find(c => c.url === "http://lan:3020/api/admin/update")?.auth).toBe(`Bearer ${"t".repeat(64)}`);
+
+    await expect(apps.startAppUpdate("hsl-office")).resolves.toEqual({ target: null });
+    const run = calls.find(c => c.url === "http://lan:3020/api/admin/update/run")!;
+    expect(run).toMatchObject({ method: "POST", body: null });
+    expect(apps.restartApp("hsl-office")).toBeTruthy();
+    expect(parseEnv(fs.readFileSync(path.join(upd, "request.env"), "utf8"))).toMatchObject({ action: "app_restart", app: "hsl-office" });
+    vi.unstubAllEnvs();
+  });
 });

@@ -3,6 +3,17 @@
 Ghi theo phiên bản, mới nhất ở trên. Nội dung mục của từng phiên bản được dùng làm ghi chú
 hiển thị trong **Thiết lập → Hệ thống & Sao lưu → Phiên bản & Cập nhật**.
 
+## [1.3.0] - 2026-11-29
+
+### Mới
+- **Văn phòng ảo HSL** có mặt trong **Ứng dụng trong nhà** (tab **Quản lý Server**, chỉ Admin), cạnh Car Rental và KidTube:
+  - Xem văn phòng ảo đang chạy hay lỗi, đang ở bản nào, có bao nhiêu thay đổi mới kèm danh sách thay đổi.
+  - Bấm **Cập nhật**, **Khởi động lại** hoặc **Mở** ngay tại đây.
+  - Trước khi cập nhật, app báo nếu đang có nhân viên AI làm việc dở, vì cập nhật sẽ cắt ngang việc đó.
+
+### Ghi chú
+- Máy nào chưa cài Văn phòng ảo thì không có gì thay đổi. Để Văn phòng ảo hiện ra, chạy lại `setup.sh` của liu-homelab trên Pi một lần.
+
 ## [1.2.0] - 2026-10-31
 
 ### Mới

@@ -27,7 +27,7 @@ với Immich…), nên updater chỉ được đụng service `family-organizer`
 thấy trong compose) — không thay compose. App chỉ gửi tên hành động, không gửi lệnh/service.
 Đổi `updater.sh` thì máy đang chạy tự nhận bản mới ở lần cập nhật kế tiếp (tải từ tag).
 
-**Ứng dụng trong nhà** (Car Rental, KidTube — stack riêng cạnh liu-homelab): FO là trung tâm
+**Ứng dụng trong nhà** (Car Rental, KidTube, Văn phòng ảo HSL — stack riêng cạnh liu-homelab): FO là trung tâm
 điều khiển. Cập nhật = gọi API cập nhật sẵn có của chính app đó bằng khóa chung `HUB_TOKEN`
 ([server/apps.ts](server/apps.ts); app nào không đặt `*_URL` thì ẩn) — đừng tự làm luồng cập
 nhật thay app. Khởi động lại = action `app_restart` + tên app; updater chỉ nhận tên có trong
