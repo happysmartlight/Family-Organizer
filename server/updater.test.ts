@@ -170,7 +170,10 @@ describe("hộp thư với dịch vụ cập nhật", () => {
 
   it("báo Telegram lần tự sửa mới; lần đầu không báo dồn lịch sử; sửa hỏng chỉ báo 1 lần", async () => {
     const sent: string[] = [];
-    vi.doMock("./telegramBackup.js", () => ({ notifyTelegram: async (t: string) => void sent.push(t) }));
+    // Tin gửi ngầm của ca trước có thể tới trễ vào đây → chỉ nhận đúng loại tin đang kiểm tra.
+    vi.doMock("./telegramBackup.js", () => ({
+      notifyTelegram: async (t: string) => { if (t.startsWith("Máy chủ nhà:")) sent.push(t); }
+    }));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("nf", { status: 404 })));
     writeState({ heartbeat: now(), phase: "idle", script_version: 3 });
     const heal = (line: string) => fs.appendFileSync(path.join(upd, "heal.log"), `${line}\n`);
