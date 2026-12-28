@@ -24,6 +24,7 @@ import {
 import { Note, User, UserRole, isLimitedViewer } from "../types.js";
 import { motion, AnimatePresence } from "motion/react";
 import { useConfirm } from "./ConfirmDialog.js";
+import { useSubmitGuard } from "../hooks/useSubmitGuard.js";
 import { useModalA11y } from "../hooks/useModalA11y.js";
 import { useTabFab } from "./FabHost.js";
 import { ShimmerLine, Reveal, staggerDelay } from "./Lively.js";
@@ -52,6 +53,7 @@ export function Notes({
   authHeaders
 }: NotesProps) {
   const { t } = useTranslation();
+  const [submitting, guard] = useSubmitGuard();
   const MarkdownFallback = () => <p className="text-slate-500 text-xs">{t("notes.loadingMarkdown")}</p>;
 
   // Query states
@@ -388,7 +390,7 @@ export function Notes({
                       </div>
 
                       {/* Sticky hover actions */}
-                      <div className="absolute right-3.5 top-3 opacity-0 group-hover:opacity-100 transition-opacity flex gap-1 bg-slate-900 p-1 rounded-lg shadow-md border border-slate-800">
+                      <div className="self-end [@media(hover:hover)]:absolute right-3.5 top-3 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex gap-1 bg-slate-900 p-1 rounded-lg shadow-md border border-slate-800">
                         <button
                           onClick={(e) => { e.stopPropagation(); handleTogglePin(note); }}
                           className="p-1.5 hover:bg-slate-800 rounded text-yellow-400"
@@ -461,7 +463,7 @@ export function Notes({
                       </div>
 
                       {/* Hover actions */}
-                      <div className="absolute right-3.5 top-3 opacity-0 group-hover:opacity-100 transition-opacity flex gap-1 bg-slate-900 p-1 rounded-lg shadow-md border border-slate-800">
+                      <div className="self-end [@media(hover:hover)]:absolute right-3.5 top-3 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex gap-1 bg-slate-900 p-1 rounded-lg shadow-md border border-slate-800">
                         <button
                           onClick={(e) => { e.stopPropagation(); handleTogglePin(note); }}
                           className="p-1.5 hover:bg-slate-800 rounded text-slate-500 hover:text-yellow-400"
@@ -526,7 +528,7 @@ export function Notes({
               </button>
             </div>
 
-            <form onSubmit={handleSaveNote} className="flex flex-col min-h-0 flex-1 overflow-hidden text-xs">
+            <form onSubmit={guard(handleSaveNote)} className="flex flex-col min-h-0 flex-1 overflow-hidden text-xs">
               <div className="space-y-4 overflow-y-auto px-5 py-4 flex-1 min-h-0">
               {formError && (
                 <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl font-medium">
@@ -666,7 +668,8 @@ export function Notes({
                 </button>
                 <button 
                   type="submit" 
-                  className="px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-xl font-bold transition-all cursor-pointer"
+                  disabled={submitting}
+                  className="disabled:opacity-60 px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-xl font-bold transition-all cursor-pointer"
                 >
                   {t("notes.saveBtn")}
                 </button>

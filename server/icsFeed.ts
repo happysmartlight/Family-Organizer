@@ -7,22 +7,32 @@
 // (sự kiện + sinh nhật) TỰ đồng bộ về máy — không cần export file thủ công nữa.
 //
 // Bảo mật: calendar app không gửi được header Authorization nên xác thực bằng
-// token trong query string. Token = HMAC(session secret) — cố định cho cả nhà,
-// không lưu thêm gì; đổi session secret là token cũ vô hiệu.
+// token trong query string, dạng "<userId>.<HMAC>" — mỗi người một link: có sự kiện chung
+// và sự kiện riêng của chính người đó, không có sự kiện riêng tư của người khác.
+// Link chung kiểu cũ (chỉ HMAC) vẫn chạy nhưng chỉ còn sự kiện chung.
 
 import crypto from "crypto";
 import { FamilyDB, getSessionSecret } from "./db.js";
 import type { FamilyPlan } from "../src/types.js";
 
-export function icsFeedToken(): string {
-  return crypto.createHmac("sha256", getSessionSecret()).update("ics-feed-v1").digest("hex").slice(0, 32);
-}
+const sign = (text: string) =>
+  crypto.createHmac("sha256", getSessionSecret()).update(text).digest("hex").slice(0, 32);
 
-export function isValidIcsToken(token: unknown): boolean {
-  if (typeof token !== "string" || !token) return false;
-  const expect = Buffer.from(icsFeedToken());
-  const got = Buffer.from(token);
-  return got.length === expect.length && crypto.timingSafeEqual(got, expect);
+export const icsFeedToken = (userId: string): string => `${userId}.${sign(`ics-feed-v2:${userId}`)}`;
+
+const matches = (got: string, expected: string): boolean => {
+  const a = Buffer.from(got);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+
+/** null = token sai; userId null = link chung kiểu cũ. */
+export function resolveIcsToken(token: unknown): { userId: string | null } | null {
+  if (typeof token !== "string" || !token) return null;
+  if (matches(token, sign("ics-feed-v1"))) return { userId: null };
+  const userId = token.slice(0, Math.max(0, token.lastIndexOf(".")));
+  if (!userId || !matches(token, icsFeedToken(userId))) return null;
+  return FamilyDB.getUsers().some(u => u.id === userId && !u.isDeleted) ? { userId } : null;
 }
 
 // Escape text theo RFC 5545 (backslash, chấm phẩy, phẩy, xuống dòng).
@@ -105,8 +115,8 @@ export function planToIcsEvent(p: FamilyPlan, dtstamp: string): string[] {
   ];
 }
 
-/** Dựng toàn bộ nội dung file .ics: mọi sự kiện lịch + sinh nhật thành viên (lặp hằng năm). */
-export function buildIcsFeed(): string {
+/** Nội dung file .ics: sự kiện chung + sự kiện riêng của `userId` + sinh nhật (lặp hằng năm). */
+export function buildIcsFeed(userId: string | null): string {
   const lines: string[] = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -119,11 +129,13 @@ export function buildIcsFeed(): string {
   const now = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
 
   for (const p of FamilyDB.getPlans()) {
+    if (!p.isShared && p.creatorId !== userId) continue;
     lines.push(...planToIcsEvent(p, now));
   }
 
   // Sinh nhật: sự kiện cả ngày lặp hằng năm theo ngày/tháng sinh.
   for (const u of FamilyDB.getUsers()) {
+    if (u.isDeleted) continue;
     const m = String(u.dateOfBirth || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (!m) continue;
     const thisYear = new Date().getFullYear();

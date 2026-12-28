@@ -4,15 +4,14 @@
  */
 
 // Quản lý Server → "Ứng dụng trong nhà": Family Organizer làm trung tâm điều khiển
-// cho các app tự host chạy ở stack riêng trên cùng máy (Car Rental, KidTube, Văn phòng ảo HSL).
+// cho các app tự host chạy ở stack riêng trên cùng máy (Car Rental, KidTube).
 //   - Cập nhật: gọi API cập nhật SẴN CÓ của từng app bằng khóa chung HUB_TOKEN
 //     (server ↔ server). App đó tự lo sao lưu + tự quay về y như khi bấm trong chính nó.
 //   - Khởi động lại: nhờ family-organizer-updater (action app_restart) — chạy được cả
 //     khi app treo, không phụ thuộc API của app.
 //   - Trạng thái container: updater ghi containers.txt (server/updater.ts).
 // Cấu hình qua env (compose của liu-homelab): HUB_TOKEN, CAR_RENTAL_URL / CAR_RENTAL_PUBLIC_URL,
-// KIDTUBE_URL / KIDTUBE_PUBLIC_URL, HSL_OFFICE_URL / HSL_OFFICE_PUBLIC_URL. App nào không đặt URL
-// thì không hiện.
+// KIDTUBE_URL / KIDTUBE_PUBLIC_URL. App nào không đặt URL thì không hiện.
 
 import { readContainers, readHealEvents, readUpdaterState, requestAppRestart, type ContainerStatus } from "./updater.js";
 
@@ -36,8 +35,6 @@ export function managedApps(): AppDef[] {
   };
   add("car-rental", "Car Rental", "release", "CAR_RENTAL_URL", "CAR_RENTAL_PUBLIC_URL");
   add("kidtube", "KidTube", "git", "KIDTUBE_URL", "KIDTUBE_PUBLIC_URL");
-  // Văn phòng ảo HSL dùng cùng giao kèo "git" với KidTube; id trùng tên container (hsl-office).
-  add("hsl-office", "Văn phòng ảo HSL", "git", "HSL_OFFICE_URL", "HSL_OFFICE_PUBLIC_URL");
   return list;
 }
 
@@ -152,8 +149,7 @@ interface GitOverview {
   deployedCommit: string | null;
   lastRun: { action: string; finishedAt: string; ok: boolean; error: string | null } | null;
   log: string | null;
-  /** `messages`: cảnh báo viết sẵn của app (vd Văn phòng ảo: "đang có việc chạy"); hai trường kia là của KidTube. */
-  warnings: { activeKidSessions?: number; downloadRunning?: boolean; messages?: string[] };
+  warnings: { activeKidSessions: number; downloadRunning: boolean };
 }
 
 function fromGit(o: GitOverview): AppUpdateInfo {
@@ -166,7 +162,6 @@ function fromGit(o: GitOverview): AppUpdateInfo {
   const warnings: string[] = [];
   if (o.warnings?.activeKidSessions) warnings.push(`Có ${o.warnings.activeKidSessions} bé đang xem — cập nhật sẽ cắt ngang video.`);
   if (o.warnings?.downloadRunning) warnings.push("Đang tải video về — cập nhật sẽ làm gián đoạn.");
-  for (const m of Array.isArray(o.warnings?.messages) ? o.warnings.messages : []) if (typeof m === "string" && m) warnings.push(m);
   const run = o.lastRun?.action === "update" ? o.lastRun : null;
   return {
     current: o.running?.commitShort || o.deployedCommit?.slice(0, 7) || repo?.headShort || null,

@@ -8,6 +8,9 @@ import { Syringe, Plus, Trash2, Check, Calendar, Ruler, HeartPulse, Pill, Shield
 import { VaccinationRecord, GrowthRecord, MedicationReminder, MedicationLog, User, UserRole, EmergencyProfile, EmergencyContact, BLOOD_TYPE_OPTIONS, FAMILY_RELATION_LABELS } from "../types.js";
 import { motion, AnimatePresence } from "motion/react";
 import { assessBmi, ageFromDob, BmiAssessment } from "../utils/bmi.js";
+import { localDateKey } from "../utils/localDate.js";
+import { useSubmitGuard } from "../hooks/useSubmitGuard.js";
+import { useConfirm } from "./ConfirmDialog.js";
 import { Avatar } from "./Avatar.js";
 import { Medication } from "./Medication.js";
 import { ShimmerLine, Reveal, IconChip, staggerDelay } from "./Lively.js";
@@ -156,6 +159,8 @@ export function ChildHealth({
   requestedSectionSeq
 }: ChildHealthProps) {
   const { t } = useTranslation();
+  const { confirmDelete, ConfirmDialog } = useConfirm();
+  const [submitting, guard] = useSubmitGuard();
 
   // Ưu tiên hiển thị trẻ em trước; nếu không có thì cho chọn bất kỳ thành viên.
   const sortedMembers = useMemo(() => {
@@ -191,7 +196,7 @@ export function ChildHealth({
   const [vError, setVError] = useState("");
 
   // Growth form
-  const [gDate, setGDate] = useState(new Date().toISOString().slice(0, 10));
+  const [gDate, setGDate] = useState(localDateKey());
   const [gHeight, setGHeight] = useState("");
   const [gWeight, setGWeight] = useState("");
   const [gError, setGError] = useState("");
@@ -254,7 +259,7 @@ export function ChildHealth({
       if ((h != null && h !== prev.height) || (w != null && w !== prev.weight)) {
         await onSaveGrowth({
           childId: epEditingId,
-          date: new Date().toISOString().slice(0, 10),
+          date: localDateKey(),
           heightCm: h,
           weightKg: w
         });
@@ -365,7 +370,7 @@ export function ChildHealth({
     await onSaveVaccination({
       id: v.id, childId: v.childId, name: v.name, doseLabel: v.doseLabel, scheduledDate: v.scheduledDate,
       status: done ? "scheduled" : "done",
-      doneDate: done ? undefined : new Date().toISOString().slice(0, 10),
+      doneDate: done ? undefined : localDateKey(),
       note: v.note
     });
   };
@@ -457,7 +462,7 @@ export function ChildHealth({
             <h4 className="text-sm font-bold text-slate-200 flex items-center gap-2">
               <IconChip accent="emerald"><Ruler className="w-4 h-4" /></IconChip> {t("childHealth.growthTitle")}
             </h4>
-            <form onSubmit={handleAddGrowth} className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <form onSubmit={guard(handleAddGrowth)} className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
               {renderMemberSelect("focus:border-emerald-500", "col-span-2 sm:col-span-4")}
               <div className="space-y-1 col-span-2 sm:col-span-1">
                 <label className="text-slate-500 text-[10px] block">{t("childHealth.measureDateLabel")}</label>
@@ -471,7 +476,7 @@ export function ChildHealth({
                 <label className="text-slate-500 text-[10px] block">{t("childHealth.weightLabel")}</label>
                 <input inputMode="decimal" value={gWeight} onChange={e => setGWeight(e.target.value)} placeholder={t("childHealth.weightPlaceholder")} className="w-full bg-slate-950 neu-pressed-sm rounded-lg px-3 py-2 text-slate-200 outline-none focus:border-emerald-500" />
               </div>
-              <button type="submit" className="col-span-2 sm:col-span-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-lg px-3 py-2 font-bold flex items-center justify-center gap-1 cursor-pointer self-end"><Plus className="w-4 h-4" /> {t("childHealth.recordBtn")}</button>
+              <button type="submit" disabled={submitting} className="col-span-2 sm:col-span-1 disabled:opacity-60 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-lg px-3 py-2 font-bold flex items-center justify-center gap-1 cursor-pointer self-end"><Plus className="w-4 h-4" /> {t("childHealth.recordBtn")}</button>
               {gError && <p className="col-span-2 sm:col-span-4 text-[11px] text-rose-400">{gError}</p>}
             </form>
           </Reveal>
@@ -563,7 +568,7 @@ export function ChildHealth({
                           <span className="text-slate-100 font-bold tabular-nums">
                             {g.heightCm != null ? `${g.heightCm} cm` : "—"} <span className="text-slate-500 font-normal">·</span> {g.weightKg != null ? `${g.weightKg} kg` : "—"}
                           </span>
-                          <button onClick={() => onDeleteGrowth(g.id)} className="text-slate-600 hover:text-rose-400 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
+                          <button onClick={() => confirmDelete(formatDateVN(g.date) || "", () => onDeleteGrowth(g.id))} className="text-slate-600 hover:text-rose-400 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
                         </div>
                       ))}
                     </div>
@@ -583,7 +588,7 @@ export function ChildHealth({
             <h4 className="text-sm font-bold text-slate-200 flex items-center gap-2">
               <IconChip accent="sky"><Syringe className="w-4 h-4" /></IconChip> {t("childHealth.vaccinationTitle")}
             </h4>
-            <form onSubmit={handleAddVaccine} className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <form onSubmit={guard(handleAddVaccine)} className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
               {renderMemberSelect("focus:border-sky-500", "col-span-1 sm:col-span-2")}
               <input list="vaccine-list" value={vName} onChange={e => setVName(e.target.value)} placeholder={t("childHealth.vaccineNamePlaceholder")} className="bg-slate-950 neu-pressed-sm rounded-lg px-3 py-2 text-slate-200 outline-none focus:border-sky-500" />
               <datalist id="vaccine-list">{COMMON_VACCINES.map(v => <option key={v} value={v} />)}</datalist>
@@ -594,7 +599,7 @@ export function ChildHealth({
               </div>
               <input value={vNote} onChange={e => setVNote(e.target.value)} placeholder={t("childHealth.vaccineNotePlaceholder")} className="bg-slate-950 neu-pressed-sm rounded-lg px-3 py-2 text-slate-200 outline-none focus:border-sky-500 self-end" />
               {vError && <p className="sm:col-span-2 text-[11px] text-rose-400">{vError}</p>}
-              <button type="submit" className="sm:col-span-2 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg px-3 py-2 font-bold flex items-center justify-center gap-1 cursor-pointer"><Plus className="w-4 h-4" /> {t("childHealth.addVaccineBtn")}</button>
+              <button type="submit" disabled={submitting} className="sm:col-span-2 disabled:opacity-60 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg px-3 py-2 font-bold flex items-center justify-center gap-1 cursor-pointer"><Plus className="w-4 h-4" /> {t("childHealth.addVaccineBtn")}</button>
             </form>
           </Reveal>
 
@@ -631,7 +636,7 @@ export function ChildHealth({
                               <button onClick={() => toggleVaccineDone(v)} className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${v.status === "done" ? "bg-emerald-500 text-slate-950 border-emerald-400" : "bg-slate-900 text-emerald-400 border-slate-700 hover:border-emerald-500/50"}`} title={t("childHealth.markVaccineDoneTitle")}>
                                 <Check className="w-3 h-3" />
                               </button>
-                              <button onClick={() => onDeleteVaccination(v.id)} className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
+                              <button onClick={() => confirmDelete(v.doseLabel ? `${v.name} · ${v.doseLabel}` : v.name, () => onDeleteVaccination(v.id))} className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
                             </div>
                           </motion.div>
                         );
@@ -932,6 +937,7 @@ export function ChildHealth({
           </div>
         </div>
       )}
+      {ConfirmDialog}
     </div>
   );
 }

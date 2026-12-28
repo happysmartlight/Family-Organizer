@@ -3,9 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { describe, it, expect } from "vitest";
-import { planToIcsEvent } from "./icsFeed.js";
 import type { FamilyPlan } from "../src/types.js";
+
+// icsFeed kéo theo db.ts, vốn mở <cwd>/data ngay lúc import → đứng ở thư mục tạm để không đụng dữ liệu dev.
+const home = process.cwd();
+process.chdir(fs.mkdtempSync(path.join(os.tmpdir(), "fo-ics-")));
+const { planToIcsEvent } = await import("./icsFeed.js");
+process.chdir(home);
 
 const base: FamilyPlan = {
   id: "p1", title: "Test", description: "",

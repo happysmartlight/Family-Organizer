@@ -6,6 +6,9 @@
 import React, { useMemo, useState } from "react";
 import { PiggyBank, Plus, Trash2, Target, Calendar, ChevronDown, ChevronUp, X } from "lucide-react";
 import { SavingsGoal, User, UserRole } from "../types.js";
+import { localDateKey } from "../utils/localDate.js";
+import { errorMessage } from "../utils/errorMessage.js";
+import { useConfirm } from "./ConfirmDialog.js";
 import { motion, AnimatePresence } from "motion/react";
 import { ShimmerLine, Reveal, IconChip } from "./Lively.js";
 import { FancySelect } from "./FancySelect.js";
@@ -58,6 +61,8 @@ export function SavingsGoals({
   onRemoveSavingsContribution
 }: SavingsGoalsProps) {
   const { t } = useTranslation();
+  const { confirmDelete, ConfirmDialog } = useConfirm();
+  const [contribError, setContribError] = useState<{ id: string; message: string } | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState("");
   const [target, setTarget] = useState(0);
@@ -118,11 +123,12 @@ export function SavingsGoals({
     const amount = parseMoney(raw) * sign;
     if (!amount) return;
     setBusyGoal(goal.id);
+    setContribError(null);
     try {
-      await onContributeSavings(goal.id, amount, new Date().toISOString().slice(0, 10));
+      await onContributeSavings(goal.id, amount, localDateKey());
       setContribDraft(prev => ({ ...prev, [goal.id]: "" }));
     } catch (err) {
-      console.error("contribution failed", err);
+      setContribError({ id: goal.id, message: errorMessage(err, t("confirmDialog.failed")) });
     } finally {
       setBusyGoal(null);
     }
@@ -189,7 +195,7 @@ export function SavingsGoals({
                     {goal.note && <p className="text-[10px] text-slate-500 mt-0.5 truncate">{goal.note}</p>}
                   </div>
                   {canManage && (
-                    <button onClick={() => onDeleteSavingsGoal(goal.id)} className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0" title={t("savingsGoals.deleteTitle")}>
+                    <button onClick={() => confirmDelete(goal.name, () => onDeleteSavingsGoal(goal.id), t("confirmDialog.goalNote"))} className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0" title={t("savingsGoals.deleteTitle")}>
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
@@ -223,6 +229,8 @@ export function SavingsGoals({
                   <button disabled={busyGoal === goal.id} onClick={() => handleContribute(goal, -1)} className="bg-rose-500/10 text-rose-400 border border-rose-500/25 hover:bg-rose-500/20 rounded-lg px-2.5 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-50" title={t("savingsGoals.contribWithdrawTitle")}>{t("savingsGoals.contribWithdrawBtn")}</button>
                 </div>
 
+                {contribError?.id === goal.id && <p className="text-[11px] text-rose-400">{contribError.message}</p>}
+
                 {goal.contributions.length > 0 && (
                   <div>
                     <button onClick={() => setExpanded(prev => ({ ...prev, [goal.id]: !prev[goal.id] }))} className="text-[10px] text-slate-500 hover:text-slate-300 flex items-center gap-1 cursor-pointer">
@@ -239,7 +247,7 @@ export function SavingsGoals({
                               <span className={`font-bold ${c.amount >= 0 ? "text-emerald-400" : "text-rose-400"}`}>{c.amount >= 0 ? "+" : ""}{fmtMoney(c.amount)}đ</span>
                               <span className="text-slate-500 truncate max-w-[70px]">{by?.fullName || ""}</span>
                               {canRemove && (
-                                <button onClick={() => onRemoveSavingsContribution(goal.id, c.id)} className="text-slate-600 hover:text-rose-400 cursor-pointer" title={t("savingsGoals.contribRemoveTitle")}>
+                                <button onClick={() => confirmDelete(`${formatDateVN(c.date)} · ${fmtMoney(c.amount)}đ`, () => onRemoveSavingsContribution(goal.id, c.id))} className="text-slate-600 hover:text-rose-400 cursor-pointer" title={t("savingsGoals.contribRemoveTitle")}>
                                   <X className="w-3 h-3" />
                                 </button>
                               )}
@@ -255,6 +263,7 @@ export function SavingsGoals({
           })}
         </div>
       )}
+      {ConfirmDialog}
     </Reveal>
   );
 }

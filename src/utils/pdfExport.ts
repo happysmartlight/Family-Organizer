@@ -10,6 +10,7 @@
 
 import type { TDocumentDefinitions, Content } from "pdfmake/interfaces";
 import { normalizeSearchText } from "./searchText.js";
+import { localDateKey } from "./localDate.js";
 
 // Bảng màu in ấn (PDF nền trắng — không theo theme app)
 const INK = "#0f172a";      // chữ chính (slate-900)
@@ -205,7 +206,7 @@ export async function exportFinanceReportPdf(data: FinanceReportPdfData): Promis
   };
 
   const blob = await createPdfBlob(doc);
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = localDateKey();
   await deliverPdf(blob, `bao-cao-thu-chi_${stamp}.pdf`);
 }
 

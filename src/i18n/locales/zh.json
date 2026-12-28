@@ -1174,7 +1174,26 @@
   "confirmDialog": {
     "closeAria": "关闭确认对话框",
     "cancelLabel": "取消",
-    "confirmLabel": "确认"
+    "confirmLabel": "确认",
+    "deleteTitle": "删除“{{name}}”？",
+    "deleteMsg": "此项将被永久删除，无法恢复。",
+    "deleteConfirm": "删除",
+    "working": "处理中...",
+    "failed": "操作未成功，请重试。",
+    "debtNote": "此债务及其全部还款记录将被永久删除，无法恢复。",
+    "goalNote": "此目标及其全部存款记录将被永久删除，无法恢复。",
+    "medicationNote": "此用药计划及其全部服药记录将被永久删除，无法恢复。"
+  },
+  "errorBoundary": {
+    "title": "此页面出现错误",
+    "hint": "家庭数据仍完整保存在服务器上。请重新加载以继续使用。",
+    "reload": "重新加载"
+  },
+  "session": {
+    "unreachable": "无法连接服务器",
+    "unreachableHint": "您仍处于登录状态，应用将在几秒后自动重试。",
+    "loggingOut": "正在退出...",
+    "offlineBanner": "当前离线 — 显示的是最近的数据。此时的更改不会被保存。"
   },
   "assistant": {
     "title": "AI助手",

@@ -44,6 +44,9 @@ import {
 import { SEED_DISHES } from "../src/utils/mealPlan.js";
 import { isDebtFullyPaid } from "../src/utils/debt.js";
 import { sqliteIsEmpty, sqliteLoad, sqliteSave, sqliteCheckpoint } from "./sqlite.js";
+import { expandRecurringOccurrences } from "../src/utils/recurrence.js";
+import { addMonthsClamped, localDateKey, localDateTimeKey } from "../src/utils/localDate.js";
+import { isAdult } from "./access.js";
 import { deleteMediaByUrl } from "./media.js";
 import { dispatchPush } from "./push.js";
 
@@ -292,24 +295,22 @@ function parseLocalDateTime(value: string): Date | null {
   return isNaN(d.getTime()) ? null : d;
 }
 
-function formatLocalDateTime(date: Date, withTime = true): string {
-  const yyyy = date.getFullYear();
-  const mm = String(date.getMonth() + 1).padStart(2, "0");
-  const dd = String(date.getDate()).padStart(2, "0");
-  if (!withTime) return `${yyyy}-${mm}-${dd}`;
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mi = String(date.getMinutes()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
-}
+const formatLocalDateTime = (date: Date, withTime = true): string =>
+  withTime ? localDateTimeKey(date) : localDateKey(date);
 
-function advanceDateString(value: string, recurrenceType: string, interval = 1, withTime = true): string | null {
-  const d = parseLocalDateTime(value);
+/** Ngày trong tháng (1–31) của "YYYY-MM-DD…"; undefined nếu chuỗi hỏng. */
+const dayOfMonth = (value: string | undefined): number | undefined =>
+  Number(String(value || "").slice(8, 10)) || undefined;
+
+/** Kỳ kế tiếp. `anchorDay` = ngày gốc của chuỗi, để hạn 31 → 28/02 → 31/03 không trôi dần. */
+export function advanceDateString(value: string, recurrenceType: string, interval = 1, withTime = true, anchorDay?: number): string | null {
+  let d = parseLocalDateTime(value);
   if (!d || recurrenceType === "none") return null;
   const step = Math.max(1, Number(interval || 1));
   if (recurrenceType === "daily") d.setDate(d.getDate() + step);
   if (recurrenceType === "weekly") d.setDate(d.getDate() + step * 7);
-  if (recurrenceType === "monthly") d.setMonth(d.getMonth() + step);
-  if (recurrenceType === "yearly") d.setFullYear(d.getFullYear() + step);
+  if (recurrenceType === "monthly") d = addMonthsClamped(d, step, anchorDay);
+  if (recurrenceType === "yearly") d = addMonthsClamped(d, step * 12, anchorDay);
   return formatLocalDateTime(d, withTime);
 }
 
@@ -324,12 +325,23 @@ export class FamilyDB {
     try {
       sqliteSave(db);
     } catch (e) {
+      // Phải báo lỗi ra ngoài: nuốt đi thì app nói "đã lưu" trong khi dữ liệu mất.
       console.error("Lỗi ghi dữ liệu vào SQLite:", e);
+      throw new Error("Máy chủ không ghi được dữ liệu (ổ đĩa đầy hoặc lỗi). Thay đổi này CHƯA được lưu.");
     }
   }
 
-  // Activity logs helper
+  // Activity logs helper. Gọi SAU khi việc chính đã lưu xong: nhật ký hỏng không được biến
+  // một thao tác đã thành công thành lỗi.
   public static logActivity(userId: string, username: string, action: string, details: string) {
+    try {
+      this.appendActivity(userId, username, action, details);
+    } catch (e) {
+      console.error("Không ghi được nhật ký hoạt động:", action, e);
+    }
+  }
+
+  private static appendActivity(userId: string, username: string, action: string, details: string) {
     const db = this.readRaw();
     db.activityLogs.unshift({
       id: `log_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
@@ -449,14 +461,25 @@ export class FamilyDB {
     }
   }
 
+  // Thay toàn bộ dữ liệu bằng một snapshot. Danh sách backup lấy theo tệp thật trên đĩa (snapshot
+  // cũ không biết các bản sao lưu tạo sau nó), và phiên đăng nhập đã thu hồi thì vẫn bị thu hồi.
+  private static installSnapshot(parsedData: any): void {
+    const restored = normalizeDB(parsedData);
+    this.reconcileBackupsWithDisk(restored);
+    const versions = new Map(this.readRaw().users.map(u => [u.id, u.tokenVersion || 0]));
+    restored.users.forEach(u => {
+      const version = Math.max(u.tokenVersion || 0, versions.get(u.id) || 0);
+      if (version > 0) u.tokenVersion = version;
+    });
+    this.writeRaw(restored);
+  }
+
   // Nạp một snapshot DB (đã parse từ tệp backup) vào SQLite — dùng cho import toàn phần.
   public static restoreFromSnapshot(parsedData: any, userId: string, username: string, sourceLabel: string): void {
     if (!parsedData || !parsedData.users || !parsedData.tasks) {
       throw new Error("Dữ liệu backup không hợp lệ hoặc thiếu thông tin cốt lõi (users/tasks)!");
     }
-    const restored = normalizeDB(parsedData);
-    this.reconcileBackupsWithDisk(restored);
-    sqliteSave(restored);
+    this.installSnapshot(parsedData);
     this.logActivity(userId, username, "Phục hồi toàn phần", `Đã khôi phục toàn bộ hệ thống từ ${sourceLabel}.`);
   }
 
@@ -478,8 +501,10 @@ export class FamilyDB {
         throw new Error("Tệp sao lưu không hợp lệ hoặc thiếu thông tin cốt lõi!");
       }
 
-      // Load the snapshot back into SQLite (atomic replace)
-      sqliteSave(normalizeDB(parsedData));
+      // Giữ lại hiện trạng trước khi ghi đè — lỡ khôi phục nhầm thì còn đường quay về.
+      // Không tạo được bản này thì dừng luôn, chưa đụng gì tới dữ liệu.
+      this.createBackup("manual", userId, username);
+      this.installSnapshot(parsedData);
 
       // Re-log the activity to the newly loaded db!
       this.logActivity(userId, username, "Phục hồi hệ thống", `Đã phục hồi dữ liệu về điểm sao lưu: ${backup.filename}.`);
@@ -677,7 +702,7 @@ export class FamilyDB {
     }
     // Never allow removing the very last admin, or the system becomes unmanageable
     if (target.role === UserRole.ADMIN) {
-      const adminCount = db.users.filter(u => u.role === UserRole.ADMIN).length;
+      const adminCount = db.users.filter(u => u.role === UserRole.ADMIN && !u.isDeleted).length;
       if (adminCount <= 1) {
         throw new Error("Không thể xóa Quản trị viên (Admin) cuối cùng của hệ thống!");
       }
@@ -690,6 +715,8 @@ export class FamilyDB {
     db.users[idx].isDeleted = true;
     db.users[idx].passwordHash = "";
     db.users[idx].avatarImage = undefined;
+    // Máy của người đã xóa không được nhận thông báo của nhà nữa.
+    db.pushSubscriptions = db.pushSubscriptions.filter(s => s.userId !== userId);
     this.writeRaw(db);
     if (avatarToDelete) deleteMediaByUrl(avatarToDelete);
     this.logActivity(adminId, adminUser, "Xóa thành viên", `Đã xóa tài khoản ${target.fullName} (@${target.username}).`);
@@ -707,6 +734,7 @@ export class FamilyDB {
       throw new Error("Mật khẩu mới phải có ít nhất 4 ký tự!");
     }
     db.users[idx].passwordHash = hashPassword(newPassword);
+    db.users[idx].tokenVersion = (db.users[idx].tokenVersion || 0) + 1; // đăng xuất mọi máy đang dùng
     this.writeRaw(db);
     this.logActivity(userId, db.users[idx].username, "Đổi mật khẩu", "Đã đổi mật khẩu đăng nhập của mình.");
   }
@@ -725,7 +753,7 @@ export class FamilyDB {
 
     // Never demote the very last admin (would lock everyone out of management)
     if (data.role !== undefined && data.role !== UserRole.ADMIN && user.role === UserRole.ADMIN) {
-      const adminCount = db.users.filter(u => u.role === UserRole.ADMIN).length;
+      const adminCount = db.users.filter(u => u.role === UserRole.ADMIN && !u.isDeleted).length;
       if (adminCount <= 1) {
         throw new Error("Không thể đổi vai trò của Quản trị viên (Admin) cuối cùng!");
       }
@@ -760,6 +788,7 @@ export class FamilyDB {
       throw new Error("Mật khẩu mới phải có ít nhất 4 ký tự!");
     }
     db.users[idx].passwordHash = hashPassword(newPassword);
+    db.users[idx].tokenVersion = (db.users[idx].tokenVersion || 0) + 1; // đăng xuất mọi máy đang dùng
     this.writeRaw(db);
     this.logActivity(adminId, adminUser, "Đặt lại mật khẩu", `Đã đặt lại mật khẩu cho ${db.users[idx].fullName} (@${db.users[idx].username}).`);
   }
@@ -835,6 +864,8 @@ export class FamilyDB {
         recurrenceEndDate: nextRecurrenceEndDate,
         rotationMemberIds: nextRotation && nextRotation.length > 0 ? nextRotation : undefined,
         sourceRecurringTaskId: (taskData as any).sourceRecurringTaskId ?? oldTask.sourceRecurringTaskId ?? null,
+        // Dời hạn sang ngày khác thì chuỗi lặp hằng tháng tính lại từ ngày mới.
+        recurrenceDay: taskData.dueDate && taskData.dueDate !== oldTask.dueDate ? undefined : oldTask.recurrenceDay,
         completedById: effectiveCompleting ? userId : (taskData.completedById ?? oldTask.completedById ?? null),
         completedAt: effectiveCompleting ? nowStr : (taskData.completedAt ?? oldTask.completedAt ?? null),
         comments: taskData.comments || oldTask.comments || [],
@@ -898,7 +929,8 @@ export class FamilyDB {
       }
 
       if (effectiveCompleting && updatedTask.recurrenceType && updatedTask.recurrenceType !== "none") {
-        const nextDueDate = advanceDateString(updatedTask.dueDate, updatedTask.recurrenceType, updatedTask.recurrenceInterval || 1);
+        const recurrenceDay = updatedTask.recurrenceDay ?? dayOfMonth(updatedTask.dueDate);
+        const nextDueDate = advanceDateString(updatedTask.dueDate, updatedTask.recurrenceType, updatedTask.recurrenceInterval || 1, true, recurrenceDay);
         const recurrenceEnd = updatedTask.recurrenceEndDate ? parseLocalDateTime(`${updatedTask.recurrenceEndDate} 23:59`) : null;
         const nextDue = nextDueDate ? parseLocalDateTime(nextDueDate) : null;
         const rootId = updatedTask.sourceRecurringTaskId || updatedTask.id;
@@ -921,6 +953,7 @@ export class FamilyDB {
             id: `task_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             status: "todo" as any,
             dueDate: nextDueDate,
+            recurrenceDay,
             assigneeId: nextAssignee,
             sourceRecurringTaskId: rootId,
             completedById: null,
@@ -958,7 +991,7 @@ export class FamilyDB {
         description: taskData.description || "",
         status: taskData.status || ("todo" as any),
         priority: taskData.priority || ("medium" as any),
-        dueDate: taskData.dueDate || new Date(Date.now() + 86400000).toISOString().slice(0, 10) + " 12:00",
+        dueDate: taskData.dueDate || localDateKey(new Date(Date.now() + 86400000)) + " 12:00",
         creatorId: userId,
         assigneeId: taskData.assigneeId || null,
         isShared: taskData.isShared !== undefined ? taskData.isShared : true,
@@ -984,7 +1017,6 @@ export class FamilyDB {
       };
 
       db.tasks.push(newTask);
-      this.logActivity(userId, username, "Tạo Task", `Đã lập công việc mới "${newTask.title}".`);
 
       // Push notification to assignee
       if (newTask.assigneeId && newTask.assigneeId !== userId) {
@@ -1002,7 +1034,7 @@ export class FamilyDB {
   // Gửi thông báo (in-app + push) tới mọi người lớn trong nhà (Admin + Member).
   private static notifyAdults(db: FamilyOrganizerDB, title: string, content: string, type: Notification["type"] = "system"): void {
     db.users
-      .filter(u => u.role === UserRole.ADMIN || u.role === UserRole.MEMBER)
+      .filter(u => !u.isDeleted && isAdult(u.role))
       .forEach(u => this.addNotificationInternal(db, u.id, title, content, type));
   }
 
@@ -1121,12 +1153,12 @@ export class FamilyDB {
         id: `plan_${Date.now()}`,
         title: planData.title || "Kế hoạch mới",
         description: planData.description || "",
-        startDate: planData.startDate || new Date().toISOString().slice(0, 16).replace("T", " "),
+        startDate: planData.startDate || localDateTimeKey(),
         // Sự kiện lặp lại bỏ trống ngày kết thúc = lặp VÔ HẠN → giữ "" (KHÔNG ép về giờ hiện tại).
         // Sự kiện 1 lần không có mốc kết thúc → mặc định +1 giờ để vẽ khoảng hợp lý.
         endDate: (typeof planData.endDate === "string" && planData.endDate.trim())
           ? planData.endDate.trim()
-          : (planData.isRecurring ? "" : new Date(Date.now() + 3600000).toISOString().slice(0, 16).replace("T", " ")),
+          : (planData.isRecurring ? "" : localDateTimeKey(new Date(Date.now() + 3600000))),
         isRecurring: planData.isRecurring || false,
         recurrenceType: planData.recurrenceType || "none",
         // Lưu các thứ trong tuần cho lịch lặp hằng tuần (vd chọn Thứ 4 dù bắt đầu Thứ 5).
@@ -1141,12 +1173,11 @@ export class FamilyDB {
       };
 
       db.plans.push(newPlan);
+      if (newPlan.isShared) {
+        this.addNotificationInternal(db, "all", "Sự kiện gia đình mới", `Lịch gia đình có sự kiện mới: "${newPlan.title}" vào ngày ${newPlan.startDate.substring(0, 10)}`, "plan");
+      }
       this.writeRaw(db);
       this.logActivity(userId, username, "Tạo Lịch trình", `Đã lập lịch trình mới: "${newPlan.title}".`);
-
-      if (newPlan.isShared) {
-        this.addNotificationInternal(db, "all", "Sự kiện gia đình mới", `Lịch gia đình có sự kiện mới: "${newPlan.title}" vào ngày ${newPlan.startDate.substring(0, 10)}`);
-      }
 
       return newPlan;
     }
@@ -1277,7 +1308,7 @@ export class FamilyDB {
       category: txData.category || "other",
       account: txData.account || ("bank" as any),
       description: txData.description || "",
-      date: txData.date || new Date().toISOString().slice(0, 10),
+      date: txData.date || localDateKey(),
       creatorId: userId,
       receiptImage: txData.receiptImage, // Base64 supported
       createdAt: txData.createdAt || new Date().toISOString()
@@ -1290,8 +1321,9 @@ export class FamilyDB {
       const oldTx = db.transactions[idx];
       newTx.creatorId = oldTx.creatorId;
       newTx.createdAt = oldTx.createdAt;
-      if (oldTx.receiptImage && oldTx.receiptImage !== newTx.receiptImage) deleteMediaByUrl(oldTx.receiptImage);
       db.transactions[idx] = newTx;
+      this.writeRaw(db);
+      if (oldTx.receiptImage && oldTx.receiptImage !== newTx.receiptImage) deleteMediaByUrl(oldTx.receiptImage);
       // Nhật ký minh bạch: ghi rõ từng trường đã đổi (cũ → mới) thay vì chỉ "đã điều chỉnh"
       const changes = this.describeTransactionChanges(oldTx, newTx);
       this.logActivity(
@@ -1303,10 +1335,9 @@ export class FamilyDB {
     } else {
       // CREATE
       db.transactions.push(newTx);
+      this.writeRaw(db);
       this.logActivity(userId, username, "Ghi chép tài chính", `Đã ghi lại ${newTx.type === "expense" ? "khoản chi" : "khoản thu"} "${newTx.description}" (${newTx.amount.toLocaleString()} VNĐ)`);
     }
-
-    this.writeRaw(db);
     return newTx;
   }
 
@@ -1638,6 +1669,9 @@ export class FamilyDB {
         ...db.recurringBills[idx],
         ...data,
         amount: Number(data.amount),
+        dueDay: data.nextDueDate !== db.recurringBills[idx].nextDueDate
+          ? dayOfMonth(data.nextDueDate)
+          : db.recurringBills[idx].dueDay,
         updatedAt: now
       } as RecurringBill;
       db.recurringBills[idx] = updated;
@@ -1653,6 +1687,7 @@ export class FamilyDB {
       account: data.account || ("bank" as any),
       frequency: data.frequency || "monthly",
       nextDueDate: data.nextDueDate,
+      dueDay: dayOfMonth(data.nextDueDate),
       notes: data.notes?.trim() || "",
       isActive: data.isActive !== undefined ? data.isActive : true,
       lastPaidDate: data.lastPaidDate,
@@ -1743,7 +1778,7 @@ export class FamilyDB {
     const contribution: SavingsContribution = {
       id: `contrib_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       amount,
-      date: data.date || new Date().toISOString().slice(0, 10),
+      date: data.date || localDateKey(),
       note: data.note?.trim() || undefined,
       byId: userId,
       createdAt: new Date().toISOString()
@@ -1855,7 +1890,7 @@ export class FamilyDB {
     const payment: DebtPayment = {
       id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       amount,
-      date: data.date || new Date().toISOString().slice(0, 10),
+      date: data.date || localDateKey(),
       note: data.note?.trim() || undefined,
       byId: userId,
       createdAt: new Date().toISOString()
@@ -2045,25 +2080,31 @@ export class FamilyDB {
     return profile;
   }
 
-  public static payRecurringBill(id: string, userId: string, username: string): { bill: RecurringBill; transaction: FinancialTransaction } {
+  // `expectedDueDate` = kỳ mà người bấm đang nhìn thấy. Bấm đúp, hoặc hai người cùng bấm, thì lần
+  // sau thấy hạn đã dời và bị từ chối thay vì ghi thêm một khoản chi.
+  public static payRecurringBill(id: string, userId: string, username: string, expectedDueDate?: string): { bill: RecurringBill; transaction: FinancialTransaction } {
     const db = this.readRaw();
     const idx = db.recurringBills.findIndex(b => b.id === id);
     if (idx === -1) throw new Error("Không tìm thấy hóa đơn định kỳ");
     const bill = db.recurringBills[idx];
-    const paidDate = new Date().toISOString().slice(0, 10);
+    if (expectedDueDate && expectedDueDate !== bill.nextDueDate) {
+      throw new Error(`Kỳ này của "${bill.title}" đã được ghi nhận thanh toán rồi.`);
+    }
+    const paidDate = localDateKey();
     const tx: FinancialTransaction = {
       id: `tx_${Date.now()}`,
       type: "expense" as any,
       amount: bill.amount,
       category: bill.category,
       account: bill.account,
-      description: `Thanh toan hoa don: ${bill.title}`,
+      description: `Thanh toán hóa đơn: ${bill.title}`,
       date: paidDate,
       creatorId: userId,
       createdAt: new Date().toISOString()
     };
     db.transactions.push(tx);
-    const nextDue = advanceDateString(`${bill.nextDueDate} 09:00`, bill.frequency, 1, false) || bill.nextDueDate;
+    bill.dueDay = bill.dueDay ?? dayOfMonth(bill.nextDueDate);
+    const nextDue = advanceDateString(`${bill.nextDueDate} 09:00`, bill.frequency, 1, false, bill.dueDay) || bill.nextDueDate;
     bill.lastPaidDate = paidDate;
     bill.nextDueDate = nextDue;
     bill.updatedAt = new Date().toISOString();
@@ -2372,7 +2413,7 @@ export class FamilyDB {
       dosage: data.dosage?.trim() || "",
       patientId: data.patientId,
       times: data.times.map(t => t.trim()).filter(Boolean),
-      startDate: data.startDate || new Date().toISOString().slice(0, 10),
+      startDate: data.startDate || localDateKey(),
       endDate: data.endDate || undefined,
       notes: data.notes?.trim() || "",
       isActive: data.isActive !== undefined ? data.isActive : true,
@@ -2529,11 +2570,23 @@ export class FamilyDB {
 
   // Pre-deadline reminders: notify before tasks are due and before plans start.
   // Deduplicated by notification id so each window fires only once.
-  public static generateReminders(): void {
+  public static generateReminders(today: Date = new Date()): void {
     const db = this.readRaw();
-    const now = Date.now();
+    const now = today.getTime();
     let modified = false;
 
+    // Mã thông báo có kèm mốc giờ, để dời hạn/dời lịch là được nhắc lại. Thông báo do bản cũ tạo
+    // chưa có mốc trong mã: coi là đã nhắc nếu nội dung nói đúng mốc đó.
+    const ensureFor = (id: string, when: string, ...rest: [string, string, string, Notification["type"]]) => {
+      if (db.notifications.some(n => n.id === id && n.content.includes(when))) return;
+      ensure(`${id}_${when.replace(/\D/g, "")}`, ...rest);
+    };
+    // Chuyện tiền bạc: nhắc riêng từng người lớn, không gửi "cả nhà" (trẻ và khách cũng nhận).
+    const adults = db.users.filter(u => !u.isDeleted && isAdult(u.role));
+    const ensureAdults = (id: string, title: string, content: string) => {
+      if (db.notifications.some(n => n.id === id)) return; // bản cũ đã nhắc chung cả nhà
+      adults.forEach(u => ensure(`${id}_${u.id}`, u.id, title, content, "finance"));
+    };
     const ensure = (id: string, userId: string, title: string, content: string, type: Notification["type"]) => {
       if (db.notifications.some(n => n.id === id)) return;
       const notif: Notification = { id, userId, title, content, type, isRead: false, createdAt: new Date().toISOString() };
@@ -2552,32 +2605,41 @@ export class FamilyDB {
       const due = parse(t.dueDate);
       if (due === null) return;
       const diffMin = (due - now) / 60000;
-      const recipient = t.assigneeId || "all";
+      const recipient = t.assigneeId || (t.isShared ? "all" : t.creatorId);
       if (diffMin > 60 && diffMin <= 24 * 60) {
-        ensure(`notif_taskdue1d_${t.id}`, recipient, "⏰ Sắp đến hạn công việc", `"${t.title}" đến hạn lúc ${t.dueDate}.`, "task");
+        ensureFor(`notif_taskdue1d_${t.id}`, t.dueDate, recipient, "⏰ Sắp đến hạn công việc", `"${t.title}" đến hạn lúc ${t.dueDate}.`, "task");
       } else if (diffMin > 0 && diffMin <= 60) {
-        ensure(`notif_taskdue1h_${t.id}`, recipient, "⏰ Công việc sắp đến hạn!", `"${t.title}" sẽ đến hạn trong vòng 1 giờ (${t.dueDate}).`, "task");
+        ensureFor(`notif_taskdue1h_${t.id}`, t.dueDate, recipient, "⏰ Công việc sắp đến hạn!", `"${t.title}" sẽ đến hạn trong vòng 1 giờ (${t.dueDate}).`, "task");
       } else if (diffMin <= 0) {
-        ensure(`notif_taskoverdue_${t.id}`, recipient, "🔴 Công việc đã quá hạn", `"${t.title}" đã quá hạn (${t.dueDate}) mà chưa hoàn thành.`, "task");
+        ensureFor(`notif_taskoverdue_${t.id}`, t.dueDate, recipient, "🔴 Công việc đã quá hạn", `"${t.title}" đã quá hạn (${t.dueDate}) mà chưa hoàn thành.`, "task");
       }
     });
 
     db.plans.forEach(p => {
-      const start = parse(p.startDate);
-      if (start === null) return;
-      const diffMin = (start - now) / 60000;
       const recipient = p.isShared ? "all" : p.creatorId;
-      if (diffMin > 60 && diffMin <= 24 * 60) {
-        ensure(`notif_plansoon1d_${p.id}`, recipient, "📅 Sự kiện sắp diễn ra", `"${p.title}" bắt đầu lúc ${p.startDate}.`, "plan");
-      } else if (diffMin > 0 && diffMin <= 60) {
-        ensure(`notif_plansoon1h_${p.id}`, recipient, "📅 Sự kiện sắp bắt đầu!", `"${p.title}" sẽ bắt đầu trong vòng 1 giờ (${p.startDate}).`, "plan");
-      }
+      const isRepeating = p.isRecurring && p.recurrenceType !== "none";
+      // Lịch lặp: nhắc theo từng lần diễn ra (hôm nay/ngày mai), không chỉ lần đầu tiên.
+      const time = String(p.startDate || "").slice(11, 16) || "07:00";
+      const starts = isRepeating
+        ? expandRecurringOccurrences(p, today, new Date(now + 86400000)).map(day => `${localDateKey(day)} ${time}`)
+        : [p.startDate];
+      starts.forEach(when => {
+        const start = parse(when);
+        if (start === null) return;
+        const diffMin = (start - now) / 60000;
+        if (diffMin > 60 && diffMin <= 24 * 60) {
+          // Việc lặp hằng ngày mà báo trước 1 ngày thì ngày nào cũng báo → chỉ nhắc trước 1 giờ.
+          if (isRepeating && p.recurrenceType === "daily") return;
+          ensureFor(`notif_plansoon1d_${p.id}`, when, recipient, "📅 Sự kiện sắp diễn ra", `"${p.title}" bắt đầu lúc ${when}.`, "plan");
+        } else if (diffMin > 0 && diffMin <= 60) {
+          ensureFor(`notif_plansoon1h_${p.id}`, when, recipient, "📅 Sự kiện sắp bắt đầu!", `"${p.title}" sẽ bắt đầu trong vòng 1 giờ (${when}).`, "plan");
+        }
+      });
     });
 
     // Nhắc hóa đơn định kỳ: trước 3 ngày → đúng ngày → quá hạn (quên bấm "đã trả").
     // Dedupe theo nextDueDate nên mỗi kỳ chỉ nhắc 1 lần cho mỗi mốc.
-    const nowDate = new Date();
-    const nowMidnight = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+    const nowMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
     db.recurringBills.forEach(b => {
       if (!b.isActive) return;
       const p = String(b.nextDueDate || "").split("-");
@@ -2588,15 +2650,14 @@ export class FamilyDB {
       const diffDays = Math.round((dueMidnight - nowMidnight) / 86400000);
       const amt = b.amount.toLocaleString("vi-VN");
       if (diffDays > 0 && diffDays <= 3) {
-        ensure(`notif_billdue_${b.id}_${b.nextDueDate}`, "all", "🧾 Hóa đơn sắp đến hạn", `"${b.title}" đến hạn ngày ${b.nextDueDate} (còn ${diffDays} ngày) — ${amt} đ.`, "finance");
+        ensureAdults(`notif_billdue_${b.id}_${b.nextDueDate}`, "🧾 Hóa đơn sắp đến hạn", `"${b.title}" đến hạn ngày ${b.nextDueDate} (còn ${diffDays} ngày) — ${amt} đ.`);
       } else if (diffDays === 0) {
-        ensure(`notif_billdue0_${b.id}_${b.nextDueDate}`, "all", "🧾 Hóa đơn đến hạn hôm nay", `"${b.title}" đến hạn thanh toán hôm nay — ${amt} đ.`, "finance");
+        ensureAdults(`notif_billdue0_${b.id}_${b.nextDueDate}`, "🧾 Hóa đơn đến hạn hôm nay", `"${b.title}" đến hạn thanh toán hôm nay — ${amt} đ.`);
       } else if (diffDays < 0) {
-        ensure(`notif_billover_${b.id}_${b.nextDueDate}`, "all", "🔴 Hóa đơn đã quá hạn", `"${b.title}" quá hạn từ ${b.nextDueDate} — ${amt} đ. Đã trả rồi thì bấm "Đã trả" để dời sang kỳ sau nhé.`, "finance");
+        ensureAdults(`notif_billover_${b.id}_${b.nextDueDate}`, "🔴 Hóa đơn đã quá hạn", `"${b.title}" quá hạn từ ${b.nextDueDate} — ${amt} đ. Đã trả rồi thì bấm "Đã trả" để dời sang kỳ sau nhé.`);
       }
     });
 
-    const today = new Date();
     const todayKey = formatLocalDateTime(today, false);
     db.medications.forEach(m => {
       if (!m.isActive) return;

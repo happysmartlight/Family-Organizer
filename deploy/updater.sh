@@ -14,7 +14,7 @@
 # Cập nhật = đổi $VERSION_VAR trong .env → pull → up -d CHỈ service app → chờ
 # app báo đúng phiên bản. Hỏng → tự quay về bản cũ + khôi phục DB sao lưu
 # trước đó. Chỉ đụng tới service app: chạy được trong stack dùng chung
-# (vd liu-homelab có cả Immich, Home Assistant…) mà không ảnh hưởng service khác.
+# (vd liu-homelab có cả Immich, Portainer…) mà không ảnh hưởng service khác.
 # Hành động "immich": pull + up -d các service Immich trong cùng stack (danh sách
 # cố định qua IMMICH_SERVICES, app không chọn được service nào khác).
 # Trông chừng (mỗi WATCH_EVERY giây): container của stack này + các app trong

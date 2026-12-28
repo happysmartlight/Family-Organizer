@@ -44,7 +44,9 @@ import {
 import { FinancialTransaction, TransactionType, ExpenseCategory, AccountType, User, UserRole, BudgetLimit, CustomExpenseCategory, RecurringBill, FamilyAsset, SavingsGoal, Debt, canAccessFinance } from "../types.js";
 import { activeExpenseCategories, resolveCategory, catColor } from "../utils/expenseCategories.js";
 import { motion, AnimatePresence, useReducedMotion } from "motion/react";
+import { errorMessage } from "../utils/errorMessage.js";
 import { useConfirm } from "./ConfirmDialog.js";
+import { useSubmitGuard } from "../hooks/useSubmitGuard.js";
 import { Assets } from "./Assets.js";
 import { SavingsGoals } from "./SavingsGoals.js";
 import { DebtTracker } from "./DebtTracker.js";
@@ -58,6 +60,7 @@ import {
   monthlySeries, MonthlyPoint
 } from "../utils/financePeriod.js";
 import { debtRemaining } from "../utils/debt.js";
+import { localDateKey } from "../utils/localDate.js";
 import { useTabFab } from "./FabHost.js";
 import { DateInputDMY, formatDateVN } from "./DateTimePicker24.js";
 import { useTranslation } from "react-i18next";
@@ -157,7 +160,7 @@ interface FinanceProps {
   onDeleteBudget: (id: string) => Promise<any>;
   onCarryForwardBudgets: (month: string) => Promise<any>;
   onSaveRecurringBill: (bill: Partial<RecurringBill>) => Promise<any>;
-  onPayRecurringBill: (id: string) => Promise<any>;
+  onPayRecurringBill: (id: string, dueDate: string) => Promise<any>;
   onDeleteRecurringBill: (id: string) => Promise<any>;
   onSaveSavingsGoal: (goal: Partial<SavingsGoal>) => Promise<any>;
   onDeleteSavingsGoal: (id: string) => Promise<any>;
@@ -436,7 +439,9 @@ export function Finance({
   const [formError, setFormError] = useState("");
 
   // In-app confirmation dialog (replaces native browser confirm)
-  const { confirm, ConfirmDialog } = useConfirm();
+  const { confirm, confirmDelete, ConfirmDialog } = useConfirm();
+  const [submitting, guard] = useSubmitGuard();
+  const [payingBillId, setPayingBillId] = useState<string | null>(null);
 
   // Create fields
   const [formType, setFormType] = useState<TransactionType>(TransactionType.EXPENSE);
@@ -444,7 +449,7 @@ export function Finance({
   const [formCategory, setFormCategory] = useState<ExpenseCategory | string>(ExpenseCategory.FOOD);
   const [formAccount, setFormAccount] = useState<AccountType>(AccountType.BANK);
   const [formDesc, setFormDesc] = useState("");
-  const [formDate, setFormDate] = useState(new Date().toISOString().slice(0, 10));
+  const [formDate, setFormDate] = useState(localDateKey());
   const [formReceiptBase64, setFormReceiptBase64] = useState<string>("");
   const [receiptProcessing, setReceiptProcessing] = useState(false);
   const [budgetCategory, setBudgetCategory] = useState<string>(ExpenseCategory.FOOD);
@@ -455,7 +460,7 @@ export function Finance({
   const [editingBudgetLimit, setEditingBudgetLimit] = useState<number>(0);
   const [billTitle, setBillTitle] = useState("");
   const [billAmount, setBillAmount] = useState<number>(0);
-  const [billDueDate, setBillDueDate] = useState(new Date().toISOString().slice(0, 10));
+  const [billDueDate, setBillDueDate] = useState(localDateKey());
   const [billCategory, setBillCategory] = useState<string>(ExpenseCategory.UTILITIES);
   const [billFrequency, setBillFrequency] = useState<RecurringBill["frequency"]>("monthly");
   const [billError, setBillError] = useState("");
@@ -486,7 +491,7 @@ export function Finance({
     setFormAccount(AccountType.BANK);
     setFormAmount(0);
     setFormDesc("");
-    setFormDate(new Date().toISOString().slice(0, 10));
+    setFormDate(localDateKey());
     setFormReceiptBase64("");
     setFormError("");
     setIsFormOpen(true);
@@ -641,7 +646,7 @@ export function Finance({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `thu-chi_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `thu-chi_${localDateKey()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -805,7 +810,7 @@ export function Finance({
       setFormAmount(0);
       setFormDesc("");
       setFormReceiptBase64("");
-      setFormDate(new Date().toISOString().slice(0, 10));
+      setFormDate(localDateKey());
       setEditingTx(null);
       setIsFormOpen(false);
     } catch (err: any) {
@@ -835,11 +840,24 @@ export function Finance({
 
   const saveEditBudget = async (b: BudgetLimit) => {
     if (editingBudgetLimit <= 0) return;
+    setBudgetError("");
     try {
       await onSaveBudget({ id: b.id, month: b.month, category: b.category, limit: Number(editingBudgetLimit) });
       setEditingBudgetId(null);
-    } catch {
-      /* giữ nguyên ô sửa nếu lỗi */
+    } catch (err: any) {
+      setBudgetError(err.message || t("finance.errSaveBudget")); // giữ nguyên ô sửa để thử lại
+    }
+  };
+
+  const payBill = async (b: RecurringBill) => {
+    setBillError("");
+    setPayingBillId(b.id);
+    try {
+      await onPayRecurringBill(b.id, b.nextDueDate);
+    } catch (err) {
+      setBillError(errorMessage(err, t("confirmDialog.failed")));
+    } finally {
+      setPayingBillId(null);
     }
   };
 
@@ -1236,7 +1254,7 @@ export function Finance({
 
           {periodMode === "month" ? (
             <>
-              <form onSubmit={handleCreateBudget} className="grid grid-cols-1 sm:grid-cols-[1fr_140px_auto] gap-2 text-xs">
+              <form onSubmit={guard(handleCreateBudget)} className="grid grid-cols-1 sm:grid-cols-[1fr_140px_auto] gap-2 text-xs">
                 <FancySelect
                   value={budgetCategory}
                   onChange={setBudgetCategory}
@@ -1249,7 +1267,7 @@ export function Finance({
                   placeholder={t("finance.budgetLimitPlaceholder")}
                   className="w-full bg-slate-950 neu-pressed-sm rounded-xl px-3 py-2 text-slate-200 outline-none"
                 />
-                <button type="submit" className="bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-xl px-3 py-2 font-bold">
+                <button type="submit" disabled={submitting} className="disabled:opacity-60 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-xl px-3 py-2 font-bold">
                   {t("common.save")}
                 </button>
               </form>
@@ -1278,7 +1296,7 @@ export function Finance({
                       </span>
                       {isEditing ? (
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <button onClick={() => saveEditBudget(b)} className="text-emerald-400 hover:text-emerald-300 font-bold text-[11px]">{t("finance.budgetEditSave")}</button>
+                          <button disabled={submitting} onClick={() => void guard(saveEditBudget)(b)} className="disabled:opacity-60 text-emerald-400 hover:text-emerald-300 font-bold text-[11px]">{t("finance.budgetEditSave")}</button>
                           <button onClick={() => setEditingBudgetId(null)} className="text-slate-500 hover:text-slate-300 font-bold text-[11px]">{t("finance.budgetEditCancel")}</button>
                         </div>
                       ) : (
@@ -1286,7 +1304,7 @@ export function Finance({
                           <button onClick={() => startEditBudget(b)} className="text-slate-500 hover:text-sky-400" title={t("finance.budgetEditTitle")}>
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
-                          <button onClick={() => onDeleteBudget(b.id)} className="text-slate-500 hover:text-rose-400" title={t("finance.budgetDeleteTitle")}>
+                          <button onClick={() => confirmDelete(translateCategory(b.category), () => onDeleteBudget(b.id))} className="text-slate-500 hover:text-rose-400" title={t("finance.budgetDeleteTitle")}>
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
@@ -1343,7 +1361,7 @@ export function Finance({
             <h3 className="text-sm font-bold text-slate-200">{t("finance.billTitle")}</h3>
             <span className="text-[10px] text-slate-500 font-mono">{t("finance.billCount", { n: recurringBills.length })}</span>
           </div>
-          <form onSubmit={handleCreateBill} className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+          <form onSubmit={guard(handleCreateBill)} className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
             <input value={billTitle} onChange={(e) => setBillTitle(e.target.value)} placeholder={t("finance.billNamePlaceholder")} className="bg-slate-950 neu-pressed-sm rounded-xl px-3 py-2 text-slate-200 outline-none" />
             <input type="text" inputMode="numeric" value={formatMoneyInput(billAmount)} onChange={(e) => setBillAmount(parseMoneyInput(e.target.value))} placeholder={t("finance.billAmountPlaceholder")} className="bg-slate-950 neu-pressed-sm rounded-xl px-3 py-2 text-slate-200 outline-none" />
             <DateInputDMY value={billDueDate} onChange={setBillDueDate} className="bg-slate-950 neu-pressed-sm rounded-xl px-3 py-2 text-slate-200 outline-none font-mono" />
@@ -1359,7 +1377,7 @@ export function Finance({
               ariaLabel={t("finance.billCatAriaLabel")}
               options={billCategoryOptions}
             />
-            <button type="submit" className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl px-3 py-2 font-bold">{t("common.save")}</button>
+            <button type="submit" disabled={submitting} className="disabled:opacity-60 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl px-3 py-2 font-bold">{t("common.save")}</button>
           </form>
           {billError && <p className="text-[11px] text-rose-400">{billError}</p>}
           <div className="space-y-2 max-h-80 overflow-y-auto pr-1 -mr-1 scrollbar-thin">
@@ -1378,10 +1396,11 @@ export function Finance({
                     </span>
                   ) : (
                     <button
-                      onClick={() => onPayRecurringBill(b.id)}
-                      className="flex items-center gap-1 px-2.5 py-1.5 bg-sky-500/10 text-sky-400 border border-sky-500/20 rounded-lg text-[10px] font-bold hover:bg-sky-500/20 transition-colors cursor-pointer"
+                      onClick={() => void guard(payBill)(b)}
+                      disabled={payingBillId !== null}
+                      className="disabled:opacity-60 flex items-center gap-1 px-2.5 py-1.5 bg-sky-500/10 text-sky-400 border border-sky-500/20 rounded-lg text-[10px] font-bold hover:bg-sky-500/20 transition-colors cursor-pointer"
                     >
-                      <CreditCard className="w-3 h-3" /> {payButtonLabel(b.frequency)}
+                      <CreditCard className="w-3 h-3" /> {payingBillId === b.id ? t("confirmDialog.working") : payButtonLabel(b.frequency)}
                     </button>
                   )}
                   <button
@@ -1833,7 +1852,7 @@ export function Finance({
               </button>
             </div>
 
-            <form onSubmit={handleCreateTransaction} onPaste={handleReceiptPaste} className="flex flex-col min-h-0 flex-1 overflow-hidden text-xs">
+            <form onSubmit={guard(handleCreateTransaction)} onPaste={handleReceiptPaste} className="flex flex-col min-h-0 flex-1 overflow-hidden text-xs">
               <div className="space-y-4 overflow-y-auto px-5 py-4 flex-1 min-h-0">
               {formError && (
                 <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl font-medium">
@@ -1987,7 +2006,8 @@ export function Finance({
                 </button>
                 <button
                   type="submit"
-                  className={`px-4 py-2 rounded-xl font-bold transition-all cursor-pointer ${formType === TransactionType.EXPENSE ? "bg-rose-500 hover:bg-rose-450 text-slate-950" : "bg-emerald-500 hover:bg-emerald-450 text-slate-950"}`}
+                  disabled={submitting || receiptProcessing}
+                  className={`disabled:opacity-60 px-4 py-2 rounded-xl font-bold transition-all cursor-pointer ${formType === TransactionType.EXPENSE ? "bg-rose-500 hover:bg-rose-450 text-slate-950" : "bg-emerald-500 hover:bg-emerald-450 text-slate-950"}`}
                 >
                   {editingTx ? t("finance.formSaveEdit") : t("finance.formSave")}
                 </button>
@@ -2034,7 +2054,7 @@ export function Finance({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleSaveEditBill} className="space-y-3 text-xs">
+            <form onSubmit={guard(handleSaveEditBill)} className="space-y-3 text-xs">
               <input
                 value={editTitle}
                 onChange={e => setEditTitle(e.target.value)}
@@ -2078,7 +2098,8 @@ export function Finance({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-xl px-3 py-2 font-bold cursor-pointer"
+                  disabled={submitting}
+                  className="disabled:opacity-60 flex-1 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-xl px-3 py-2 font-bold cursor-pointer"
                 >
                   {t("finance.editBillSave")}
                 </button>

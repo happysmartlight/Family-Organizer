@@ -41,6 +41,9 @@ import {
   UserRole
 } from "../types.js";
 import { useConfirm } from "./ConfirmDialog.js";
+import { DecimalInput } from "./DecimalInput.js";
+import { localDateKey } from "../utils/localDate.js";
+import { useSubmitGuard } from "../hooks/useSubmitGuard.js";
 import { optimizeImageFile } from "../utils/image.js";
 import { uploadDataUrl } from "../utils/uploadImage.js";
 import { useModalA11y } from "../hooks/useModalA11y.js";
@@ -117,6 +120,7 @@ export function Assets({
 }: AssetsProps) {
   const { confirm, ConfirmDialog } = useConfirm();
   const { t } = useTranslation();
+  const [submitting, guard] = useSubmitGuard();
   const [searchTerm, setSearchTerm] = useState("");
   const [typeFilter, setTypeFilter] = useState<AssetType | "all">("all");
   const [ownerFilter, setOwnerFilter] = useState<string>("all");
@@ -133,7 +137,7 @@ export function Assets({
   const [sellPrice, setSellPrice] = useState<number>(0);
   const [sellEstimate, setSellEstimate] = useState<number>(0);
   const [sellAccount, setSellAccount] = useState<AccountType>(AccountType.BANK);
-  const [sellDate, setSellDate] = useState(new Date().toISOString().slice(0, 10));
+  const [sellDate, setSellDate] = useState(localDateKey());
   const [sellNote, setSellNote] = useState("");
   const [sellError, setSellError] = useState("");
   const [selling, setSelling] = useState(false);
@@ -531,7 +535,7 @@ export function Assets({
     setSellMode("estimate");
     setSellPrice(estimate);
     setSellAccount(AccountType.BANK);
-    setSellDate(new Date().toISOString().slice(0, 10));
+    setSellDate(localDateKey());
     setSellNote("");
     setSellError("");
   };
@@ -935,7 +939,7 @@ export function Assets({
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} onPaste={handlePhotoPaste} className="flex flex-col min-h-0 flex-1 overflow-hidden text-xs">
+            <form onSubmit={guard(handleSubmit)} onPaste={handlePhotoPaste} className="flex flex-col min-h-0 flex-1 overflow-hidden text-xs">
               <div className="space-y-4 overflow-y-auto px-5 py-4 flex-1 min-h-0">
                 {formError && (
                   <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl font-medium">
@@ -977,7 +981,7 @@ export function Assets({
                     <>
                       <div className="space-y-1">
                         <label className="text-slate-400 block font-semibold">{isGoldType(formType) ? t("assets.formWeightLabel") : t("assets.formQuantityLabel")}</label>
-                        <input type="number" min="0" step="0.000001" value={formQuantity || ""} onChange={(e) => setFormQuantity(Number(e.target.value))} className="w-full bg-slate-950 neu-pressed-sm rounded-lg p-2.5 text-slate-200 outline-none" />
+                        <DecimalInput value={formQuantity} onChange={setFormQuantity} className="w-full bg-slate-950 neu-pressed-sm rounded-lg p-2.5 text-slate-200 outline-none" />
                       </div>
                       <div className="space-y-1">
                         <label className="text-slate-400 block font-semibold">{t("assets.formUnitLabel")}</label>
@@ -1070,7 +1074,7 @@ export function Assets({
                 {formType === "land" && (
                   <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-950/40 neu-pressed-sm rounded-xl p-3">
                     <input value={formAddress} onChange={(e) => setFormAddress(e.target.value)} placeholder={t("assets.formAddressPlaceholder")} className="md:col-span-2 bg-slate-950 neu-pressed-sm rounded-lg p-2.5 text-slate-200 outline-none" />
-                    <input type="number" min="0" step="0.01" value={formAreaM2 || ""} onChange={(e) => setFormAreaM2(Number(e.target.value))} placeholder={t("assets.formAreaPlaceholder")} className="bg-slate-950 neu-pressed-sm rounded-lg p-2.5 text-slate-200 outline-none" />
+                    <DecimalInput value={formAreaM2} onChange={setFormAreaM2} placeholder={t("assets.formAreaPlaceholder")} className="bg-slate-950 neu-pressed-sm rounded-lg p-2.5 text-slate-200 outline-none" />
                     <input value={formCertificateNo} onChange={(e) => setFormCertificateNo(e.target.value)} placeholder={t("assets.formCertificatePlaceholder")} className="bg-slate-950 neu-pressed-sm rounded-lg p-2.5 text-slate-200 outline-none" />
                     <input value={formParcelNo} onChange={(e) => setFormParcelNo(e.target.value)} placeholder={t("assets.formParcelPlaceholder")} className="md:col-span-2 bg-slate-950 neu-pressed-sm rounded-lg p-2.5 text-slate-200 outline-none" />
                   </div>
@@ -1157,7 +1161,7 @@ export function Assets({
                 <button type="button" onClick={closeForm} disabled={imageProcessing} className="px-4 py-2 bg-slate-950 text-slate-400 hover:bg-slate-800 hover:text-slate-200 rounded-xl font-bold disabled:opacity-50">
                   {t("assets.closeFormButton")}
                 </button>
-                <button type="submit" disabled={imageProcessing} className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl font-bold disabled:opacity-50">
+                <button type="submit" disabled={imageProcessing || submitting} className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl font-bold disabled:opacity-50">
                   {editingAsset ? t("assets.saveChangesButton") : t("assets.saveAssetButton")}
                 </button>
               </div>

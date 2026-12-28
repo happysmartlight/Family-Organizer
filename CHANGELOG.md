@@ -3,6 +3,40 @@
 Ghi theo phiên bản, mới nhất ở trên. Nội dung mục của từng phiên bản được dùng làm ghi chú
 hiển thị trong **Thiết lập → Hệ thống & Sao lưu → Phiên bản & Cập nhật**.
 
+## [1.4.0] - 2026-12-28
+
+Bản này tập trung vào **riêng tư, tiền bạc và những chỗ hỏng**. Không ai phải đăng nhập lại.
+
+### Riêng tư
+- Ghi chú, lịch và việc để **Riêng tư** giờ chỉ người tạo, người được giao và Admin nhận được. Trước đây app chỉ ẩn trên màn hình, dữ liệu vẫn gửi tới mọi máy.
+- Ảnh hóa đơn, giấy tờ, tài sản và khoản nợ phải đăng nhập mới mở được; tài khoản trẻ em và khách không xem được.
+- **Đăng xuất** dọn sạch dữ liệu của người vừa dùng trên máy đó và tắt thông báo của họ. Đăng nhập lại thì bật lại thông báo trong **Thiết lập** nếu cần.
+- **Đổi mật khẩu** sẽ đăng xuất các máy khác của tài khoản đó; máy đang dùng vẫn giữ nguyên.
+- Trẻ em không còn tự đặt được điểm thưởng cho việc của mình.
+- Trang chủ không còn hiện ghi chú riêng tư của người khác, kể cả với Admin.
+
+### Tiền bạc
+- Bấm đúp nút trả hóa đơn, hoặc hai người cùng bấm, chỉ ghi **một** khoản chi.
+- Hóa đơn và việc lặp vào ngày 29, 30, 31 không còn bị nhảy sang tháng sau.
+- Trả nợ hoặc góp tiết kiệm không thành công thì app báo ngay, trước đây im lặng.
+- Ô số lượng và diện tích tài sản nhập được số lẻ như **0,05**.
+
+### Sửa lỗi
+- Lưu dữ liệu thất bại (ví dụ đầy ổ đĩa) thì app báo **chưa được lưu**, không còn báo thành công.
+- Mất mạng hoặc máy chủ đang khởi động lại không còn làm bạn bị đăng xuất: app tự thử lại.
+- Khi mất mạng, app nói rõ thay đổi lúc đó sẽ **không** được lưu.
+- Ngày tự điền không còn bị lùi về hôm qua trong khoảng 0h–7h sáng.
+- Xóa khoản nợ, mục tiêu tiết kiệm, ngân sách, lịch thuốc, mũi tiêm, số đo đều hỏi lại trước.
+- Bấm nhanh nhiều lần nút lưu không còn tạo mục trùng.
+- Điện thoại và máy tính bảng thấy được nút sửa, xóa của ghi chú, lịch và danh sách đi chợ.
+- Nhắc lịch lặp lại đúng từng lần; đổi hạn thì nhắc lại theo hạn mới.
+- Một màn hình bị lỗi thì hiện nút **Tải lại** thay vì trắng cả app.
+- Khôi phục bản sao lưu sẽ tự tạo một bản sao lưu an toàn trước.
+
+### Thay đổi
+- **Văn phòng ảo HSL** đã được gỡ khỏi **Ứng dụng trong nhà**.
+- Link đăng ký lịch trong **Thiết lập** giờ riêng cho từng người và có cả lịch riêng tư của người đó. Link cũ vẫn chạy nhưng chỉ có lịch chung.
+
 ## [1.3.0] - 2026-11-29
 
 ### Mới

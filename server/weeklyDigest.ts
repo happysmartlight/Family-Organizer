@@ -16,6 +16,8 @@
 
 import { FamilyDB, getAppSettings, setAppSetting } from "./db.js";
 import { TaskStatus } from "../src/types.js";
+import { expandRecurringOccurrences } from "../src/utils/recurrence.js";
+import { localDateKey } from "../src/utils/localDate.js";
 
 // ─── HELPERS ────────────────────────────────────────────────────────────────
 
@@ -30,9 +32,6 @@ const CATEGORY_LABEL: Record<string, string> = {
 
 const fmt = (n: number) =>
   n.toLocaleString("vi-VN") + "₫";
-
-const localDateKey = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 /** Trả về "YYYY-MM-DD" của thứ Hai trong tuần chứa d */
 function getMondayKey(d: Date): string {
@@ -55,6 +54,14 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/** Chữ do AI viết: giữ thẻ <b>, còn lại escape — Telegram từ chối cả tin nếu gặp thẻ lạ. */
+export function keepBoldOnly(s: string): string {
+  const escaped = escapeHtml(s).replace(/&lt;(\/?)b&gt;/gi, "<$1b>");
+  const opens = (escaped.match(/<b>/g) || []).length;
+  const closes = (escaped.match(/<\/b>/g) || []).length;
+  return opens === closes ? escaped : escaped.replace(/<\/?b>/g, "");
+}
+
 // ─── DỮ LIỆU BẢN TIN ────────────────────────────────────────────────────────
 
 interface DigestData {
@@ -70,7 +77,8 @@ interface DigestData {
   expiringDocs: Array<{ title: string; owner: string; daysUntil: number; dateLabel: string }>;
 }
 
-function buildDigestData(now: Date): DigestData {
+// Bản tin gửi vào nhóm chat chung nên bỏ qua việc và lịch riêng tư.
+export function buildDigestData(now: Date): DigestData {
   const db = FamilyDB["readRaw"]();            // truy cập nội bộ
   const todayStr = localDateKey(now);
 
@@ -104,7 +112,7 @@ function buildDigestData(now: Date): DigestData {
   for (const u of db.users) userMap[u.id] = u.fullName;
 
   const activeTasks = db.tasks.filter(
-    t => t.status !== TaskStatus.COMPLETED && t.dueDate
+    t => t.isShared && t.status !== TaskStatus.COMPLETED && t.dueDate
   );
 
   const overdue = activeTasks
@@ -136,13 +144,23 @@ function buildDigestData(now: Date): DigestData {
     .slice(0, 5);
 
   // ── Lịch / kế hoạch sắp tới (7 ngày) ────────────────────────────────────
+  const weekAhead = new Date(now);
+  weekAhead.setDate(now.getDate() + 7);
   const events = db.plans
+    .filter(p => p.isShared)
+    .map(p => {
+      // Lịch lặp: lấy lần diễn ra gần nhất trong tuần tới, không phải ngày bắt đầu chuỗi.
+      const next = p.isRecurring && p.recurrenceType !== "none"
+        ? expandRecurringOccurrences(p, now, weekAhead)[0]
+        : undefined;
+      return { title: p.title, day: next ? localDateKey(next) : p.startDate.slice(0, 10) };
+    })
     .filter(p => {
-      const d = daysDiff(p.startDate.slice(0, 10), now);
+      const d = daysDiff(p.day, now);
       return d >= 0 && d <= 7;
     })
     .map(p => {
-      const d = daysDiff(p.startDate.slice(0, 10), now);
+      const d = daysDiff(p.day, now);
       const dt = new Date(now);
       dt.setDate(now.getDate() + d);
       return {
@@ -156,7 +174,7 @@ function buildDigestData(now: Date): DigestData {
 
   // ── Sinh nhật (14 ngày tới) ───────────────────────────────────────────────
   const birthdays = db.users
-    .filter(u => u.dateOfBirth)
+    .filter(u => u.dateOfBirth && !u.isDeleted)
     .flatMap(u => {
       const dob = new Date(u.dateOfBirth!);
       if (isNaN(dob.getTime())) return [];
@@ -322,8 +340,8 @@ ${JSON.stringify({
       config: { responseMimeType: "text/plain" }
     } as any);
 
-    const text = (res as any).text?.() || "";
-    return text.trim() || null;
+    const text = String(res.text || "").trim();
+    return text ? keepBoldOnly(text) : null;
   } catch (err: any) {
     console.error("[weeklyDigest] Gemini thất bại, dùng fallback:", err?.message || err);
     return null;
@@ -374,7 +392,14 @@ export async function sendWeeklyDigest(now = new Date()): Promise<{ aiUsed: bool
     text = buildFallbackText(data);
   }
 
-  await sendTelegramHtml(token, chatId, text);
+  try {
+    await sendTelegramHtml(token, chatId, text);
+  } catch (e: any) {
+    if (!aiUsed) throw e;
+    console.error("[weeklyDigest] Telegram từ chối bản AI viết, gửi bản thường:", e?.message || e);
+    aiUsed = false;
+    await sendTelegramHtml(token, chatId, buildFallbackText(data));
+  }
   return { aiUsed };
 }
 

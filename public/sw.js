@@ -5,7 +5,7 @@
 //  - API GET: network-first, fall back to last-known-good cache (offline read).
 //  - API writes (POST/DELETE) and SSE (/api/realtime): not intercepted.
 
-const VERSION = "v4";
+const VERSION = "v5";
 const STATIC_CACHE = `family-static-${VERSION}`;
 const API_CACHE = `family-api-${VERSION}`;
 const APP_SHELL = ["/", "/manifest.webmanifest", "/pwa-icon.svg"];

@@ -356,7 +356,7 @@ export function Shopping({
         {(currentUser.role === "admin" || item.creatorId === currentUser.id) && (
           <button
             onClick={() => onDeleteItem(item.id)}
-            className="shrink-0 p-1.5 bg-slate-950 neu-btn hover:bg-slate-800 text-slate-500 hover:text-rose-400 rounded-lg opacity-0 group-hover:opacity-100 transition-all cursor-pointer"
+            className="shrink-0 p-1.5 bg-slate-950 neu-btn hover:bg-slate-800 text-slate-500 hover:text-rose-400 rounded-lg [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all cursor-pointer"
             title={t("shopping.deleteItem")}
           >
             <Trash2 className="w-3.5 h-3.5" />

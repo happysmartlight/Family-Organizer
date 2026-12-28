@@ -6,6 +6,8 @@
 import React, { useMemo, useState, useRef } from "react";
 import { Pill, Plus, Trash2, Clock, X, Check, Ban } from "lucide-react";
 import { MedicationReminder, MedicationLog, User, canManageMedication } from "../types.js";
+import { localDateKey } from "../utils/localDate.js";
+import { useConfirm } from "./ConfirmDialog.js";
 import { motion, AnimatePresence } from "motion/react";
 import { DateInputDMY, TimeSelect24 } from "./DateTimePicker24.js";
 import { useTabFab } from "./FabHost.js";
@@ -40,12 +42,13 @@ export function Medication({
   onLogDose
 }: MedicationProps) {
   const { t } = useTranslation();
+  const { confirmDelete, ConfirmDialog } = useConfirm();
   const [name, setName] = useState("");
   const [dosage, setDosage] = useState("");
   const [patientId, setPatientId] = useState(currentUser.id);
   const [times, setTimes] = useState<string[]>(["08:00", "20:00"]);
   const [timeDraft, setTimeDraft] = useState("");
-  const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10));
+  const [startDate, setStartDate] = useState(localDateKey());
   const [endDate, setEndDate] = useState("");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
@@ -258,7 +261,7 @@ export function Medication({
                       <p className="text-xs text-slate-500">{med.dosage || t("medication.noDosage")} • {patient?.fullName || t("medication.memberFallback")}</p>
                     </div>
                     {canManageMedication(currentUser.role) && (
-                      <button onClick={() => onDeleteMedication(med.id)} className="p-1.5 text-slate-500 hover:text-rose-400 bg-slate-950 neu-btn rounded-lg">
+                      <button onClick={() => confirmDelete(med.name, () => onDeleteMedication(med.id), t("confirmDialog.medicationNote"))} className="p-1.5 text-slate-500 hover:text-rose-400 bg-slate-950 neu-btn rounded-lg">
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     )}
@@ -320,6 +323,7 @@ export function Medication({
         </div>
       )}
 
+      {ConfirmDialog}
     </div>
   );
 }

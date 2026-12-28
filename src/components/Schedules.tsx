@@ -33,6 +33,7 @@ import {
 import { FamilyPlan, User, UserRole, isLimitedViewer, FAMILY_RELATION_LABELS } from "../types.js";
 import { motion, AnimatePresence } from "motion/react";
 import { useConfirm } from "./ConfirmDialog.js";
+import { useSubmitGuard } from "../hooks/useSubmitGuard.js";
 import { DateTimePicker24, formatDateTimeVN } from "./DateTimePicker24.js";
 import { useModalA11y } from "../hooks/useModalA11y.js";
 import { useTabFab } from "./FabHost.js";
@@ -41,6 +42,7 @@ import { ShimmerLine, Reveal, staggerDelay } from "./Lively.js";
 import { FancySelect } from "./FancySelect.js";
 import { getVietnamHolidaysForMonth, getVietnamLunarDateForSolarDate, type VietnamHoliday, type VietnamLunarDate } from "../utils/vietnamHolidays.js";
 import { expandRecurringOccurrences } from "../utils/recurrence.js";
+import { localDateKey } from "../utils/localDate.js";
 
 interface SchedulesProps {
   currentUser: User;
@@ -67,6 +69,7 @@ export function Schedules({
   onConsumeViewPlan
 }: SchedulesProps) {
   const { t } = useTranslation();
+  const [submitting, guard] = useSubmitGuard();
 
   // Loại sự kiện — nguồn chân lý chung cho form chọn loại, nhãn thẻ và chú thích lịch.
   // `value` giữ trùng tên màu cũ để không phá dữ liệu plan.color đã lưu.
@@ -155,7 +158,7 @@ export function Schedules({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `lich-gia-dinh_${new Date().toISOString().slice(0, 10)}.ics`;
+    a.download = `lich-gia-dinh_${localDateKey()}.ics`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -931,7 +934,8 @@ export function Schedules({
                           {typeMeta.label}
                         </span>
                         
-                        <div className="flex items-center gap-1.5 text-slate-500 font-medium">
+                        {/* Máy cảm ứng luôn hiện nút sửa/xóa ở góc phải → chừa chỗ để không đè lên nhãn */}
+                        <div className={`flex items-center gap-1.5 text-slate-500 font-medium ${canManage ? "[@media(hover:none)]:mr-18" : ""}`}>
                           {plan.isShared ? <Eye className="w-3.5 h-3.5 text-sky-400" /> : <Lock className="w-3.5 h-3.5 text-indigo-400" />}
                           <span>{plan.isShared ? t("schedules.visPublic") : t("schedules.visPrivate")}</span>
                         </div>
@@ -975,7 +979,7 @@ export function Schedules({
 
                     {/* Owner/Admin actions */}
                     {canManage && (
-                      <div className="absolute right-3.5 top-3.5 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                      <div className="absolute right-3.5 top-3.5 flex items-center gap-1 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                         <button
                           type="button"
                           aria-label={`${t("schedules.editBtn")} ${plan.title}`}
@@ -1307,7 +1311,7 @@ export function Schedules({
               </button>
             </div>
 
-            <form onSubmit={handleSavePlan} className="flex flex-col min-h-0 flex-1 overflow-hidden text-xs">
+            <form onSubmit={guard(handleSavePlan)} className="flex flex-col min-h-0 flex-1 overflow-hidden text-xs">
               <div className="space-y-4 overflow-y-auto px-5 py-4 flex-1 min-h-0">
               {formError && (
                 <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl font-medium">
@@ -1462,7 +1466,8 @@ export function Schedules({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-xl font-bold transition-all cursor-pointer"
+                  disabled={submitting}
+                  className="disabled:opacity-60 px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-xl font-bold transition-all cursor-pointer"
                 >
                   {editingPlan ? t("schedules.saveBtnEdit") : t("schedules.saveBtnCreate")}
                 </button>

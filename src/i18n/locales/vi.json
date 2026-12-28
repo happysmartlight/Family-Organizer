@@ -1174,7 +1174,26 @@
   "confirmDialog": {
     "closeAria": "Đóng hộp xác nhận",
     "cancelLabel": "Hủy bỏ",
-    "confirmLabel": "Xác nhận"
+    "confirmLabel": "Xác nhận",
+    "deleteTitle": "Xóa “{{name}}”?",
+    "deleteMsg": "Mục này sẽ bị xóa hẳn, không lấy lại được.",
+    "deleteConfirm": "Xóa",
+    "working": "Đang xử lý...",
+    "failed": "Chưa làm được, vui lòng thử lại.",
+    "debtNote": "Khoản nợ này và toàn bộ lịch sử trả sẽ bị xóa hẳn, không lấy lại được.",
+    "goalNote": "Mục tiêu này và toàn bộ lịch sử góp tiền sẽ bị xóa hẳn, không lấy lại được.",
+    "medicationNote": "Lịch thuốc này và toàn bộ lịch sử uống thuốc sẽ bị xóa hẳn, không lấy lại được."
+  },
+  "errorBoundary": {
+    "title": "Màn hình này gặp lỗi",
+    "hint": "Dữ liệu của gia đình vẫn còn nguyên trên máy chủ. Tải lại để dùng tiếp.",
+    "reload": "Tải lại"
+  },
+  "session": {
+    "unreachable": "Không kết nối được máy chủ",
+    "unreachableHint": "Bạn vẫn đang đăng nhập. App sẽ tự thử lại sau vài giây.",
+    "loggingOut": "Đang đăng xuất...",
+    "offlineBanner": "Đang mất mạng — bạn đang xem dữ liệu gần nhất. Thay đổi lúc này sẽ KHÔNG được lưu."
   },
   "assistant": {
     "title": "AI assistant",

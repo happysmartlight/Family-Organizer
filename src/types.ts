@@ -143,6 +143,7 @@ export interface Task {
   recurrenceType?: RecurrenceType;
   recurrenceInterval?: number;
   recurrenceEndDate?: string;
+  recurrenceDay?: number; // ngày gốc trong tháng của chuỗi lặp (31 → 28/02 → 31/03)
   // Xoay vòng người nhận: mỗi lần task lặp lại tái tạo sẽ chuyển sang thành viên kế tiếp trong danh sách.
   rotationMemberIds?: string[];
   sourceRecurringTaskId?: string | null;
@@ -269,6 +270,7 @@ export interface RecurringBill {
   account: AccountType;
   frequency: "weekly" | "monthly" | "yearly";
   nextDueDate: string; // YYYY-MM-DD
+  dueDay?: number;     // ngày gốc trong tháng (31 → 28/02 → 31/03)
   notes?: string;
   isActive: boolean;
   lastPaidDate?: string;
@@ -584,7 +586,8 @@ export interface MarketHistoryPoint {
 
 // Database schema container
 export interface FamilyOrganizerDB {
-  users: (User & { passwordHash: string })[];
+  // tokenVersion tăng mỗi lần đổi mật khẩu để thu hồi vé đăng nhập cũ (server/session.ts).
+  users: (User & { passwordHash: string; tokenVersion?: number })[];
   tasks: Task[];
   plans: FamilyPlan[];
   notes: Note[];

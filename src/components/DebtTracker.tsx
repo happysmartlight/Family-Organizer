@@ -8,9 +8,12 @@ import { HandCoins, Plus, Trash2, Pencil, Calendar, ChevronDown, ChevronUp, X, A
 import { Debt, User } from "../types.js";
 import { motion, AnimatePresence } from "motion/react";
 import { optimizeAndUpload } from "../utils/uploadImage.js";
+import { errorMessage } from "../utils/errorMessage.js";
+import { useConfirm } from "./ConfirmDialog.js";
 import { ShimmerLine, Reveal, IconChip } from "./Lively.js";
 import { DateInputDMY, formatDateVN } from "./DateTimePicker24.js";
 import { debtPaid, debtRemaining } from "../utils/debt.js";
+import { localDateKey } from "../utils/localDate.js";
 import { useTranslation } from "react-i18next";
 
 interface DebtTrackerProps {
@@ -51,6 +54,8 @@ export function DebtTracker({
   onRemoveDebtPayment
 }: DebtTrackerProps) {
   const { t } = useTranslation();
+  const { confirmDelete, ConfirmDialog } = useConfirm();
+  const [payError, setPayError] = useState<{ id: string; message: string } | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [direction, setDirection] = useState<"borrowed" | "lent">("borrowed");
   const [counterparty, setCounterparty] = useState("");
@@ -60,7 +65,7 @@ export function DebtTracker({
   const [attachments, setAttachments] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [amount, setAmount] = useState(0);
-  const [loanDate, setLoanDate] = useState(new Date().toISOString().slice(0, 10));
+  const [loanDate, setLoanDate] = useState(localDateKey());
   const [dueDate, setDueDate] = useState("");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
@@ -86,7 +91,7 @@ export function DebtTracker({
   const resetForm = () => {
     setEditingId(null);
     setDirection("borrowed"); setCounterparty(""); setAddress(""); setPhone(""); setBankName("");
-    setAttachments([]); setAmount(0); setLoanDate(new Date().toISOString().slice(0, 10)); setDueDate(""); setNote(""); setError("");
+    setAttachments([]); setAmount(0); setLoanDate(localDateKey()); setDueDate(""); setNote(""); setError("");
   };
 
   const toggleCreateForm = () => {
@@ -103,7 +108,7 @@ export function DebtTracker({
     setBankName(debt.bankName || "");
     setAttachments(debt.attachments || []);
     setAmount(debt.amount || 0);
-    setLoanDate(debt.loanDate || new Date().toISOString().slice(0, 10));
+    setLoanDate(debt.loanDate || localDateKey());
     setDueDate(debt.dueDate || "");
     setNote(debt.note || "");
     setError("");
@@ -171,11 +176,12 @@ export function DebtTracker({
     const amt = parseMoney(payDraft[debt.id] || "");
     if (!amt) return;
     setBusy(debt.id);
+    setPayError(null);
     try {
-      await onAddDebtPayment(debt.id, amt, new Date().toISOString().slice(0, 10));
+      await onAddDebtPayment(debt.id, amt, localDateKey());
       setPayDraft(prev => ({ ...prev, [debt.id]: "" }));
     } catch (err) {
-      console.error("payment failed", err);
+      setPayError({ id: debt.id, message: errorMessage(err, t("confirmDialog.failed")) });
     } finally {
       setBusy(null);
     }
@@ -211,7 +217,7 @@ export function DebtTracker({
             <button onClick={() => handleEdit(debt)} className="p-1.5 text-slate-500 hover:text-amber-400 cursor-pointer" title={t("debtTracker.editTooltip")}>
               <Pencil className="w-3.5 h-3.5" />
             </button>
-            <button onClick={() => onDeleteDebt(debt.id)} className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer" title={t("debtTracker.deleteTooltip")}>
+            <button onClick={() => confirmDelete(debt.counterparty, () => onDeleteDebt(debt.id), t("confirmDialog.debtNote"))} className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer" title={t("debtTracker.deleteTooltip")}>
               <Trash2 className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -269,6 +275,8 @@ export function DebtTracker({
           </div>
         )}
 
+        {payError?.id === debt.id && <p className="text-[11px] text-rose-400">{payError.message}</p>}
+
         {debt.payments.length > 0 && (
           <div>
             <button onClick={() => setExpanded(prev => ({ ...prev, [debt.id]: !prev[debt.id] }))} className="text-[10px] text-slate-500 hover:text-slate-300 flex items-center gap-1 cursor-pointer">
@@ -286,7 +294,7 @@ export function DebtTracker({
                       <span className="font-mono text-slate-400">{formatDateVN(p.date)}</span>
                       <span className="font-bold text-emerald-400">{fmtMoney(p.amount)}đ</span>
                       <span className="text-slate-500 truncate max-w-[70px]">{by?.fullName || ""}</span>
-                      <button onClick={() => onRemoveDebtPayment(debt.id, p.id)} className="text-slate-600 hover:text-rose-400 cursor-pointer" title={t("common.delete")}>
+                      <button onClick={() => confirmDelete(`${formatDateVN(p.date)} · ${fmtMoney(p.amount)}đ`, () => onRemoveDebtPayment(debt.id, p.id))} className="text-slate-600 hover:text-rose-400 cursor-pointer" title={t("common.delete")}>
                         <X className="w-3 h-3" />
                       </button>
                     </div>
@@ -434,6 +442,7 @@ export function DebtTracker({
           </motion.div>
         )}
       </AnimatePresence>
+      {ConfirmDialog}
     </Reveal>
   );
 }

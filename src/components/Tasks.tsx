@@ -34,9 +34,11 @@ import { Task, TaskStatus, TaskPriority, User, UserRole, RewardPointEntry, Rewar
 import { motion, AnimatePresence } from "motion/react";
 import { Avatar } from "./Avatar.js";
 import { optimizeImageFile } from "../utils/image.js";
+import { localDateKey } from "../utils/localDate.js";
 import { ShimmerLine, Reveal, IconChip, staggerDelay } from "./Lively.js";
 import { FancySelect } from "./FancySelect.js";
 import { useConfirm } from "./ConfirmDialog.js";
+import { useSubmitGuard } from "../hooks/useSubmitGuard.js";
 import { DateInputDMY, DateTimePicker24, formatDateTimeVN, formatDateVN } from "./DateTimePicker24.js";
 import { useModalA11y } from "../hooks/useModalA11y.js";
 import { useTabFab } from "./FabHost.js";
@@ -106,6 +108,7 @@ export function Tasks({
   rewardApprovalThreshold
 }: TasksProps) {
   const { t } = useTranslation();
+  const [submitting, guard] = useSubmitGuard();
 
   // Query Filters State
   const [searchTerm, setSearchTerm] = useState("");
@@ -298,7 +301,7 @@ export function Tasks({
       title: newTitle.trim(),
       description: newDesc.trim(),
       priority: newPriority,
-      dueDate: newDueDate || new Date(Date.now() + 86450000).toISOString().slice(0, 10) + " 17:00",
+      dueDate: newDueDate || localDateKey(new Date(Date.now() + 86_400_000)) + " 17:00",
       assigneeId: newAssignee === "unassigned" ? null : newAssignee,
       isShared: newIsShared,
       tags: newTagsStr.split(",").map(t => t.trim()).filter(Boolean),
@@ -924,7 +927,7 @@ export function Tasks({
               <p className="text-[11px] font-bold text-slate-400 flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-amber-400" /> {t("tasks.rewardManualTitle")}
               </p>
-              <form onSubmit={handleManualReward} className="grid grid-cols-1 sm:grid-cols-[minmax(150px,1fr)_110px_minmax(160px,1.6fr)_auto] gap-2 text-xs">
+              <form onSubmit={guard(handleManualReward)} className="grid grid-cols-1 sm:grid-cols-[minmax(150px,1fr)_110px_minmax(160px,1.6fr)_auto] gap-2 text-xs">
                 <FancySelect
                   value={manualRewardUser}
                   onChange={setManualRewardUser}
@@ -937,7 +940,7 @@ export function Tasks({
                 />
                 <input type="number" value={manualRewardPoints || ""} onChange={(e) => setManualRewardPoints(Number(e.target.value))} placeholder={t("tasks.rewardPointsPlaceholder")} className="bg-slate-950 neu-pressed-sm rounded-xl px-3 py-2 text-slate-200 outline-none" />
                 <input value={manualRewardReason} onChange={(e) => setManualRewardReason(e.target.value)} placeholder={t("tasks.rewardReasonPlaceholder")} className="bg-slate-950 neu-pressed-sm rounded-xl px-3 py-2 text-slate-200 outline-none" />
-                <button type="submit" className="bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl px-4 py-2 font-bold cursor-pointer">{t("tasks.rewardUpdateBtn")}</button>
+                <button type="submit" disabled={submitting} className="disabled:opacity-60 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl px-4 py-2 font-bold cursor-pointer">{t("tasks.rewardUpdateBtn")}</button>
               </form>
             </div>
           )}
@@ -1509,12 +1512,13 @@ export function Tasks({
                     placeholder={t("tasks.commentPlaceholder")}
                     value={commentInput}
                     onChange={(e) => setCommentInput(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && handlePostComment()}
+                    onKeyDown={(e) => e.key === "Enter" && void guard(handlePostComment)()}
                     className="flex-1 px-3 py-2 bg-slate-950 neu-pressed-sm rounded-xl focus:border-sky-500 text-xs text-slate-200 outline-none"
                   />
                   <button 
-                    onClick={handlePostComment}
-                    className="bg-sky-500 hover:bg-sky-400 text-slate-950 px-3 py-2 rounded-xl text-xs font-bold shrink-0 cursor-pointer"
+                    onClick={() => void guard(handlePostComment)()}
+                    disabled={submitting}
+                    className="disabled:opacity-60 bg-sky-500 hover:bg-sky-400 text-slate-950 px-3 py-2 rounded-xl text-xs font-bold shrink-0 cursor-pointer"
                   >
                     {t("tasks.commentSend")}
                   </button>
@@ -1572,7 +1576,7 @@ export function Tasks({
               </button>
             </div>
 
-            <form onSubmit={handleCreateTask} className="flex flex-col min-h-0 flex-1 overflow-hidden text-xs">
+            <form onSubmit={guard(handleCreateTask)} className="flex flex-col min-h-0 flex-1 overflow-hidden text-xs">
               <div className="space-y-4 overflow-y-auto px-5 py-4 flex-1 min-h-0">
               {formError && (
                 <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl font-medium">
@@ -1734,7 +1738,8 @@ export function Tasks({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-xl font-bold transition-all cursor-pointer"
+                  disabled={submitting}
+                  className="disabled:opacity-60 px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-xl font-bold transition-all cursor-pointer"
                 >
                   {editingTaskId ? t("tasks.formSave") : t("tasks.formCreate")}
                 </button>

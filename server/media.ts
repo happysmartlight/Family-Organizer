@@ -26,13 +26,13 @@ const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 // PDF không được optimize phía client nên cho trần riêng, rộng hơn.
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 
+// Cố ý KHÔNG nhận SVG: tệp SVG chứa được script, mở thẳng là chạy với quyền của app.
 const MIME_EXT: Record<string, string> = {
   "image/png": "png",
   "image/jpeg": "jpg",
   "image/jpg": "jpg",
   "image/webp": "webp",
   "image/gif": "gif",
-  "image/svg+xml": "svg",
   "application/pdf": "pdf"
 };
 

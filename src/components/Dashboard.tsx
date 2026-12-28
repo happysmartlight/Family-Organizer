@@ -32,6 +32,7 @@ import { QuickNudge } from "./QuickNudge.js";
 import { ShimmerLine, IconChip } from "./Lively.js";
 import { getVietnamHolidaysForMonth } from "../utils/vietnamHolidays.js";
 import { expandRecurringOccurrences } from "../utils/recurrence.js";
+import { localDateKey } from "../utils/localDate.js";
 import { useTranslation } from "react-i18next";
 import i18n from "../i18n/index.js";
 
@@ -340,7 +341,7 @@ export function Dashboard({
   }, [myTasks]);
 
   // 2. Financial calculations (this month)
-  const currentMonth = new Date().toISOString().slice(0, 7); // YYYY-MM
+  const currentMonth = localDateKey().slice(0, 7); // YYYY-MM
   const financialSummary = useMemo(() => {
     let income = 0;
     let expense = 0;
@@ -450,8 +451,9 @@ export function Dashboard({
 
   // 4. Pinned notes
   const pinnedNotes = useMemo(() => {
-    return notes.filter(n => n.isPinned).slice(0, 3);
-  }, [notes]);
+    // Trang chủ hay mở cho cả nhà xem: không đưa ghi chú riêng của người khác lên đây.
+    return notes.filter(n => n.isPinned && (n.isShared || n.creatorId === currentUser.id)).slice(0, 3);
+  }, [notes, currentUser.id]);
 
   // 5. Upcoming birthdays (next 30 days)
   const upcomingBirthdays = useMemo(() => {

@@ -1174,7 +1174,26 @@
   "confirmDialog": {
     "closeAria": "Close confirmation dialog",
     "cancelLabel": "Cancel",
-    "confirmLabel": "Confirm"
+    "confirmLabel": "Confirm",
+    "deleteTitle": "Delete “{{name}}”?",
+    "deleteMsg": "This item will be permanently deleted and cannot be recovered.",
+    "deleteConfirm": "Delete",
+    "working": "Working...",
+    "failed": "That didn't work. Please try again.",
+    "debtNote": "This debt and its entire payment history will be permanently deleted.",
+    "goalNote": "This goal and its entire contribution history will be permanently deleted.",
+    "medicationNote": "This medication schedule and its entire dose history will be permanently deleted."
+  },
+  "errorBoundary": {
+    "title": "This screen ran into a problem",
+    "hint": "Your family's data is still safe on the server. Reload to continue.",
+    "reload": "Reload"
+  },
+  "session": {
+    "unreachable": "Can't reach the server",
+    "unreachableHint": "You're still signed in. The app will retry in a few seconds.",
+    "loggingOut": "Signing out...",
+    "offlineBanner": "You're offline — showing the latest saved data. Changes made now will NOT be saved."
   },
   "assistant": {
     "title": "AI assistant",

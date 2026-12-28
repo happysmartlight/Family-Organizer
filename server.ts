@@ -8,18 +8,20 @@ import express, { Request, Response, NextFunction } from "express";
 import path from "path";
 import os from "os";
 import fsp from "fs/promises";
-import crypto from "crypto";
 import { createServer as createViteServer } from "vite";
 import { FamilyDB, verifyPassword, getSessionSecret, getAppSettings, setAppSetting } from "./server/db.js";
 import { sqliteAppendServerMetric, sqliteGetServerMetrics } from "./server/sqlite.js";
 import { UserRole, isLimitedViewer, DishSlot, MealIngredient, DOCUMENT_TYPE_LABELS } from "./src/types.js";
 import { buildPlanFromLibrary, dedupeAndAnnotateGroceries } from "./src/utils/mealPlan.js";
+import { localDateKey } from "./src/utils/localDate.js";
 import { normalizeSearchText, matchesQuery, excerptAround } from "./src/utils/searchText.js";
 import { saveDataUrlToFile, UPLOADS_DIR } from "./server/media.js";
 import { streamFullBackup, fullBackupFilename, importFullBackup } from "./server/fullBackup.js";
 import { telegramBackupStatus, sendBackupToTelegram, runTelegramBackupTick } from "./server/telegramBackup.js";
 import { sendWeeklyDigest, runWeeklyDigestTick } from "./server/weeklyDigest.js";
-import { icsFeedToken, isValidIcsToken, buildIcsFeed } from "./server/icsFeed.js";
+import { icsFeedToken, resolveIcsToken, buildIcsFeed } from "./server/icsFeed.js";
+import { canViewNote, canViewNotification, canViewPlan, canViewTask, canViewUpload, isAdult, sanitizeNoteInput, sanitizePlanInput, sanitizeTaskInput } from "./server/access.js";
+import { issueToken, MEDIA_COOKIE, readCookie, readToken, SESSION_MAX_AGE_S } from "./server/session.js";
 import { getVapidPublicKey, isPushConfigured, sendTestPush } from "./server/push.js";
 import { BUILD, checkReleases, getUpdateOverview, requestRestart, runUpdateTick, setAutoUpdate, startUpdate, updateAvailable, compareVersions, checkImmichRelease, getImmichOverview, startImmichUpdate } from "./server/updater.js";
 import { checkAppUpdate, getAppsOverview, managedApps, restartApp, startAppUpdate } from "./server/apps.js";
@@ -135,29 +137,33 @@ async function geminiGenerate(ai: any, params: any, retries = 2): Promise<any> {
 // Body parser - supports rich receipt images in finances
 app.use(express.json({ limit: "15mb" }));
 
-// --- SESSION TOKEN SIGNING ---
-// Tokens are stateless: "userId.HMAC(userId)". They cannot be forged without the
-// per-install secret, so a guessable userId alone is no longer a valid session.
+// --- SESSION TOKENS (định dạng & luật gia hạn/thu hồi: server/session.ts) ---
 const SESSION_SECRET = getSessionSecret();
+type StoredUser = ReturnType<typeof FamilyDB.getUsers>[number];
 
-function signToken(userId: string): string {
-  const sig = crypto.createHmac("sha256", SESSION_SECRET).update(userId).digest("hex");
-  return `${userId}.${sig}`;
+function setMediaCookie(res: Response, user: StoredUser): void {
+  res.cookie(MEDIA_COOKIE, issueToken(SESSION_SECRET, user, "media"), {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    maxAge: SESSION_MAX_AGE_S * 1000
+  });
 }
 
-function verifyToken(token: string): string | null {
-  const dotIndex = token.lastIndexOf(".");
-  if (dotIndex <= 0) return null;
-  const userId = token.slice(0, dotIndex);
-  const sig = token.slice(dotIndex + 1);
-  const expected = crypto.createHmac("sha256", SESSION_SECRET).update(userId).digest("hex");
-  if (sig.length !== expected.length) return null;
-  try {
-    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
-  } catch {
-    return null;
-  }
-  return userId;
+/** Cấp vé mới cho người dùng (đọc lại hồ sơ để lấy đúng tokenVersion hiện tại). */
+function startSession(res: Response, userId: string): string {
+  const user = FamilyDB.getUsers().find(u => u.id === userId)!;
+  setMediaCookie(res, user);
+  return issueToken(SESSION_SECRET, user);
+}
+
+/** Người đang xem theo cookie media — dùng cho thẻ <img> và EventSource (không gửi được header). */
+function mediaViewer(req: Request) {
+  const session = (req as AuthRequest).userSession;
+  if (session) return session;
+  const token = readCookie(req.headers.cookie, MEDIA_COOKIE);
+  const found = token ? readToken(SESSION_SECRET, token, FamilyDB.getUsers(), "media") : null;
+  return found ? { userId: found.user.id, role: found.user.role } : null;
 }
 
 // --- SIMPLE LOGIN RATE LIMITING (in-memory, per IP) ---
@@ -207,6 +213,7 @@ interface AuthRequest extends Request {
     fullName: string;
     role: UserRole;
   };
+  renewToken?: boolean; // vé hợp lệ nhưng đã cũ → /api/auth/me báo máy khách xin vé mới
 }
 
 const authMiddleware = (req: AuthRequest, res: Response, next: NextFunction) => {
@@ -216,23 +223,21 @@ const authMiddleware = (req: AuthRequest, res: Response, next: NextFunction) => 
     return;
   }
 
-  const token = authHeader.split(" ")[1];
-  const userId = verifyToken(token);
-  if (!userId) {
-    next();
-    return;
-  }
-
   const users = FamilyDB.getUsers();
-  const matchedUser = users.find(u => u.id === userId);
-
-  if (matchedUser && !matchedUser.isDeleted) {
+  const found = readToken(SESSION_SECRET, authHeader.slice("Bearer ".length).trim(), users);
+  if (found) {
+    const { user } = found;
     req.userSession = {
-      userId: matchedUser.id,
-      username: matchedUser.username,
-      fullName: matchedUser.fullName,
-      role: matchedUser.role
+      userId: user.id,
+      username: user.username,
+      fullName: user.fullName,
+      role: user.role
     };
+    req.renewToken = found.renew;
+    // Máy đã đăng nhập từ bản cũ (hoặc vừa đổi người dùng) chưa có cookie ảnh/realtime đúng người.
+    const cookie = readCookie(req.headers.cookie, MEDIA_COOKIE);
+    const media = cookie ? readToken(SESSION_SECRET, cookie, users, "media") : null;
+    if (!media || media.user.id !== user.id || media.renew) setMediaCookie(res, user);
   }
   next();
 };
@@ -265,10 +270,31 @@ const hasEditConflict = (existing: { updatedAt?: string } | undefined, body: any
 };
 const CONFLICT_MSG = "Bản ghi này vừa được người khác lưu trong lúc bạn đang mở form. Đóng form để xem nội dung mới nhất rồi sửa tiếp nhé.";
 
-// Serve uploaded media (avatars/assets/receipts) as static files. Filenames are
-// random/unguessable; the app runs on a private LAN/Tailscale network. Mounted
-// before the SPA catch-all so image URLs resolve in both dev and production.
-app.use("/uploads", express.static(UPLOADS_DIR, { maxAge: "7d", immutable: true, fallthrough: false }));
+// Ảnh & tệp đã tải lên: phải đăng nhập (cookie media, vì thẻ <img> không gửi được header);
+// ảnh hóa đơn/giấy tờ/tài sản/nợ chỉ người lớn xem được, khớp với các tab đó. "private" để
+// không proxy nào giữ lại bản sao. Đặt trước catch-all của SPA.
+app.use("/uploads", (req: Request, res: Response, next: NextFunction) => {
+  const viewer = mediaViewer(req);
+  if (!viewer) {
+    res.status(401).send("Vui lòng đăng nhập để xem tệp này.");
+    return;
+  }
+  if (!canViewUpload(req.path, viewer)) {
+    res.status(403).send("Bạn không có quyền xem tệp này.");
+    return;
+  }
+  next();
+}, express.static(UPLOADS_DIR, {
+  fallthrough: false,
+  setHeaders: (res, filePath) => {
+    res.setHeader("Cache-Control", "private, max-age=604800, immutable");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    // SVG cũ còn trên đĩa có thể chứa script — mở thẳng cũng không chạy được.
+    if (filePath.toLowerCase().endsWith(".svg")) {
+      res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    }
+  }
+}));
 
 // Enforce authentication on APIs
 const requireAuth = (req: AuthRequest, res: Response, next: NextFunction) => {
@@ -325,7 +351,7 @@ const canManageDocument = (
 // --- MEDIA UPLOAD ---
 // Accepts an optimized base64 data URL, writes it to disk under the given
 // category folder, and returns the "/uploads/..." URL to store in the DB.
-const UPLOAD_CATEGORIES = new Set(["avatars", "assets", "receipts", "documents"]);
+const UPLOAD_CATEGORIES = new Set(["avatars", "assets", "receipts", "documents", "notes", "debts"]);
 
 app.post("/api/uploads", requireAuth, (req: AuthRequest, res: Response) => {
   const { dataUrl, category, subfolder } = req.body || {};
@@ -862,9 +888,9 @@ app.post("/api/auth/login", (req: Request, res: Response) => {
   }
 
   const users = FamilyDB.getUsers();
-  const user = users.find(u => u.username === username.toLowerCase().trim());
+  const user = users.find(u => u.username === String(username).toLowerCase().trim());
 
-  if (!user || user.isDeleted || !verifyPassword(password, user.passwordHash)) {
+  if (!user || user.isDeleted || !verifyPassword(String(password), user.passwordHash)) {
     recordLoginFailure(ip);
     res.status(401).json({ error: "Tài khoản hoặc mật khẩu không chính xác!" });
     return;
@@ -883,8 +909,8 @@ app.post("/api/auth/login", (req: Request, res: Response) => {
     console.error("Lỗi tạo nhắc sinh nhật:", e);
   }
 
-  const { passwordHash, ...safeUser } = user;
-  res.json({ user: safeUser, token: signToken(user.id) });
+  const { passwordHash, tokenVersion, ...safeUser } = user;
+  res.json({ user: safeUser, token: startSession(res, user.id) });
 });
 
 app.get("/api/auth/me", (req: AuthRequest, res: Response) => {
@@ -898,8 +924,20 @@ app.get("/api/auth/me", (req: AuthRequest, res: Response) => {
     res.status(404).json({ error: "Không tìm thấy người dùng!" });
     return;
   }
-  const { passwordHash, ...safeUser } = user;
-  res.json({ user: safeUser });
+  const { passwordHash, tokenVersion, ...safeUser } = user;
+  // Chỉ báo "nên xin vé mới" chứ không kèm vé: service worker lưu lại câu trả lời GET, vé cũ
+  // nằm trong đó có thể đè lên vé mới hơn khi mở app lúc mất mạng.
+  res.json({ user: safeUser, ...(req.renewToken ? { renew: true } : {}) });
+});
+
+// Máy đang dùng thường xuyên được cấp vé mới, nên không bao giờ phải nhập lại mật khẩu.
+app.post("/api/auth/renew", requireAuth, (req: AuthRequest, res: Response) => {
+  res.json({ token: startSession(res, req.userSession!.userId) });
+});
+
+app.post("/api/auth/logout", (_req: Request, res: Response) => {
+  res.clearCookie(MEDIA_COOKIE, { path: "/" });
+  res.json({ success: true });
 });
 
 app.post("/api/auth/change-password", requireAuth, (req: AuthRequest, res: Response) => {
@@ -913,7 +951,8 @@ app.post("/api/auth/change-password", requireAuth, (req: AuthRequest, res: Respo
 
   try {
     FamilyDB.changePassword(session.userId, currentPassword, newPassword);
-    res.json({ success: true });
+    // Mọi máy khác của người này bị đăng xuất; riêng máy đang đổi mật khẩu nhận vé mới.
+    res.json({ success: true, token: startSession(res, session.userId) });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
@@ -922,6 +961,10 @@ app.post("/api/auth/change-password", requireAuth, (req: AuthRequest, res: Respo
 // --- REALTIME SSE CONNECTION FOR REPLICATION ---
 
 app.get("/api/realtime", (req: Request, res: Response) => {
+  if (!mediaViewer(req)) {
+    res.status(401).json({ error: "Vui lòng đăng nhập để nhận cập nhật." });
+    return;
+  }
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
@@ -941,25 +984,25 @@ app.get("/api/realtime", (req: Request, res: Response) => {
 // --- TASK API ENDPOINTS ---
 
 app.get("/api/tasks", requireAuth, (req: AuthRequest, res: Response) => {
-  const tasks = FamilyDB.getTasks();
-  res.json({ tasks });
+  const session = req.userSession!;
+  res.json({ tasks: FamilyDB.getTasks().filter(t => canViewTask(t, session)) });
 });
 
 app.post("/api/tasks", requireAuth, (req: AuthRequest, res: Response) => {
   const session = req.userSession!;
   
-  // Guard write permissions - Child/Guest can only edit tasks they created or are assigned to.
-  if (isLimitedViewer(session.role) && req.body.id && !req.body.comments) {
-    const existing = FamilyDB.getTasks().find(t => t.id === req.body.id);
-    if (existing && existing.creatorId !== session.userId && existing.assigneeId !== session.userId) {
+  const existing = req.body.id ? FamilyDB.getTasks().find(t => t.id === req.body.id) : undefined;
+  if (existing) {
+    if (!canViewTask(existing, session)) {
+      res.status(404).json({ error: "Task không tồn tại" });
+      return;
+    }
+    // Child/Guest can only edit tasks they created or are assigned to.
+    if (isLimitedViewer(session.role) && existing.creatorId !== session.userId && existing.assigneeId !== session.userId) {
       res.status(403).json({ error: "Bạn chỉ được sửa đổi công việc do mình tạo hoặc được giao!" });
       return;
     }
-  }
-
-  // Chống 2 người cùng sửa đè nhau (chỉ khi form gửi kèm baseUpdatedAt)
-  if (req.body.id) {
-    const existing = FamilyDB.getTasks().find(t => t.id === req.body.id);
+    // Chống 2 người cùng sửa đè nhau (chỉ khi form gửi kèm baseUpdatedAt)
     if (hasEditConflict(existing, req.body)) {
       res.status(409).json({ error: CONFLICT_MSG, conflict: true });
       return;
@@ -967,7 +1010,7 @@ app.post("/api/tasks", requireAuth, (req: AuthRequest, res: Response) => {
   }
 
   try {
-    const savedTask = FamilyDB.saveTask(req.body, session.userId, session.username);
+    const savedTask = FamilyDB.saveTask(sanitizeTaskInput(req.body, session, existing), session.userId, session.username);
     broadcastSyncEvent("TASKS_UPDATE", { taskId: savedTask.id });
     res.json({ task: savedTask });
   } catch (err: any) {
@@ -980,8 +1023,13 @@ app.post("/api/tasks/:id/comments", requireAuth, (req: AuthRequest, res: Respons
   const { id } = req.params;
   const { content } = req.body;
 
-  if (!content || content.trim() === "") {
+  if (typeof content !== "string" || content.trim() === "") {
     res.status(400).json({ error: "Nội dung bình luận không được bỏ trống!" });
+    return;
+  }
+  const target = FamilyDB.getTasks().find(t => t.id === id);
+  if (!target || !canViewTask(target, session)) {
+    res.status(404).json({ error: "Task không tồn tại" });
     return;
   }
 
@@ -1022,6 +1070,11 @@ app.post("/api/tasks/:id/reject", requireAuth, requireRole([UserRole.ADMIN, User
 app.delete("/api/tasks/:id", requireAuth, requireRole([UserRole.ADMIN, UserRole.MEMBER]), (req: AuthRequest, res: Response) => {
   const session = req.userSession!;
   const { id } = req.params;
+  const target = FamilyDB.getTasks().find(t => t.id === id);
+  if (target && !canViewTask(target, session)) {
+    res.status(404).json({ error: "Task không tồn tại" });
+    return;
+  }
 
   try {
     FamilyDB.deleteTask(id, session.userId, session.username);
@@ -1035,13 +1088,13 @@ app.delete("/api/tasks/:id", requireAuth, requireRole([UserRole.ADMIN, UserRole.
 // --- PLANS / SCHEDULE API ENDPOINTS ---
 
 app.get("/api/plans", requireAuth, (req: AuthRequest, res: Response) => {
-  const plans = FamilyDB.getPlans();
-  res.json({ plans });
+  const session = req.userSession!;
+  res.json({ plans: FamilyDB.getPlans().filter(p => canViewPlan(p, session)) });
 });
 
 app.post("/api/plans", requireAuth, requireRole([UserRole.ADMIN, UserRole.MEMBER, UserRole.CHILD]), (req: AuthRequest, res: Response) => {
   const session = req.userSession!;
-  const planData = req.body;
+  const planData = sanitizePlanInput(req.body);
 
   if (planData.id) {
     const existing = FamilyDB.getPlans().find(p => p.id === planData.id);
@@ -1082,37 +1135,42 @@ app.delete("/api/plans/:id", requireAuth, requireRole([UserRole.ADMIN, UserRole.
 // --- ICS SUBSCRIBE FEED (Apple/Google Calendar tự đồng bộ lịch gia đình) ---
 
 // Cho thành viên lấy URL đăng ký (kèm token) để dán vào app lịch.
-app.get("/api/calendar/feed-info", requireAuth, (_req: AuthRequest, res: Response) => {
-  res.json({ path: "/api/calendar.ics", token: icsFeedToken() });
+app.get("/api/calendar/feed-info", requireAuth, (req: AuthRequest, res: Response) => {
+  res.json({ path: "/api/calendar.ics", token: icsFeedToken(req.userSession!.userId) });
 });
 
 // Feed công khai qua token (calendar app không gửi được header Authorization).
 app.get("/api/calendar.ics", (req: Request, res: Response) => {
-  if (!isValidIcsToken(req.query.token)) {
+  const feed = resolveIcsToken(req.query.token);
+  if (!feed) {
     res.status(401).send("Invalid token");
     return;
   }
   res.setHeader("Content-Type", "text/calendar; charset=utf-8");
   res.setHeader("Content-Disposition", 'inline; filename="family-calendar.ics"');
   res.setHeader("Cache-Control", "no-cache");
-  res.send(buildIcsFeed());
+  res.send(buildIcsFeed(feed.userId));
 });
 
 // --- NOTES API ENDPOINTS ---
 
 app.get("/api/notes", requireAuth, (req: AuthRequest, res: Response) => {
-  const notes = FamilyDB.getNotes();
-  res.json({ notes });
+  const session = req.userSession!;
+  res.json({ notes: FamilyDB.getNotes().filter(n => canViewNote(n, session)) });
 });
 
 app.post("/api/notes", requireAuth, (req: AuthRequest, res: Response) => {
   const session = req.userSession!;
   const noteData = req.body;
+  const existing = noteData.id ? FamilyDB.getNotes().find(n => n.id === noteData.id) : undefined;
 
   // Role validation for modification
   if (noteData.id) {
-    const existing = FamilyDB.getNotes().find(n => n.id === noteData.id);
     if (existing) {
+      if (!canViewNote(existing, session)) {
+        res.status(404).json({ error: "Không tìm thấy ghi chú" });
+        return;
+      }
       // Check author or edit permission
       if (existing.creatorId !== session.userId && !existing.allowedRolesToEdit.includes(session.role)) {
         res.status(403).json({ error: "Bạn không có quyền sửa ghi chú này!" });
@@ -1126,7 +1184,7 @@ app.post("/api/notes", requireAuth, (req: AuthRequest, res: Response) => {
   }
 
   try {
-    const savedNote = FamilyDB.saveNote(noteData, session.userId, session.username);
+    const savedNote = FamilyDB.saveNote(sanitizeNoteInput(noteData, session, existing), session.userId, session.username);
     broadcastSyncEvent("NOTES_UPDATE", { noteId: savedNote.id });
     res.json({ note: savedNote });
   } catch (err: any) {
@@ -1162,7 +1220,7 @@ app.delete("/api/notes/:id", requireAuth, (req: AuthRequest, res: Response) => {
 // Gộp kết quả từ tasks + lịch + ghi chú + thu chi + giấy tờ trong MỘT request.
 // So khớp không phân biệt hoa/thường & bỏ dấu tiếng Việt ("giay to" khớp "Giấy tờ").
 // Quyền xem soi đúng theo từng route GET gốc: thu chi + giấy tờ chỉ Admin/Member,
-// giấy tờ lọc thêm canViewDocument; các nhóm còn lại mọi thành viên đều thấy.
+// giấy tờ lọc thêm canViewDocument; việc/lịch/ghi chú riêng tư lọc theo server/access.ts.
 
 interface SearchResultItem {
   kind: "task" | "plan" | "note" | "transaction" | "document";
@@ -1187,9 +1245,9 @@ app.get("/api/search", requireAuth, (req: AuthRequest, res: Response) => {
   const take = <T,>(list: T[], map: (x: T) => SearchResultItem) =>
     list.slice(0, SEARCH_LIMIT_PER_KIND).forEach(x => results.push(map(x)));
 
-  // Công việc — title/description/tags (route GET gốc trả tất cả cho mọi role)
+  // Công việc — title/description/tags
   take(
-    FamilyDB.getTasks().filter(t => matchesQuery(q, t.title, t.description, t.tags)),
+    FamilyDB.getTasks().filter(t => canViewTask(t, session) && matchesQuery(q, t.title, t.description, t.tags)),
     t => ({
       kind: "task", id: t.id, title: t.title,
       snippet: excerptAround(t.description, q) || "Công việc",
@@ -1199,7 +1257,7 @@ app.get("/api/search", requireAuth, (req: AuthRequest, res: Response) => {
 
   // Lịch / sự kiện — title/description
   take(
-    FamilyDB.getPlans().filter(p => matchesQuery(q, p.title, p.description)),
+    FamilyDB.getPlans().filter(p => canViewPlan(p, session) && matchesQuery(q, p.title, p.description)),
     p => ({
       kind: "plan", id: p.id, title: p.title,
       snippet: excerptAround(p.description, q) || "Sự kiện",
@@ -1209,7 +1267,7 @@ app.get("/api/search", requireAuth, (req: AuthRequest, res: Response) => {
 
   // Ghi chú — title/content/tags
   take(
-    FamilyDB.getNotes().filter(n => matchesQuery(q, n.title, n.content, n.tags)),
+    FamilyDB.getNotes().filter(n => canViewNote(n, session) && matchesQuery(q, n.title, n.content, n.tags)),
     n => ({
       kind: "note", id: n.id, title: n.title,
       snippet: excerptAround(n.content, q) || "Ghi chú",
@@ -1448,7 +1506,7 @@ app.post("/api/finance/recurring-bills", requireAuth, requireRole([UserRole.ADMI
 app.post("/api/finance/recurring-bills/:id/pay", requireAuth, requireRole([UserRole.ADMIN, UserRole.MEMBER]), (req: AuthRequest, res: Response) => {
   const session = req.userSession!;
   try {
-    const result = FamilyDB.payRecurringBill(req.params.id, session.userId, session.username);
+    const result = FamilyDB.payRecurringBill(req.params.id, session.userId, session.username, typeof req.body?.dueDate === "string" ? req.body.dueDate : undefined);
     broadcastSyncEvent("FINANCE_UPDATE", { billId: result.bill.id, txId: result.transaction.id });
     res.json(result);
   } catch (err: any) {
@@ -1957,7 +2015,10 @@ app.post("/api/assistant/chat", requireAuth, async (req: AuthRequest, res: Respo
   try {
     const [{ GoogleGenAI }] = await Promise.all([import("@google/genai")]);
     const ai = new GoogleGenAI({ apiKey });
-    const tasks = FamilyDB.getTasks().slice(-30).map(t => ({
+    // Trợ lý chỉ được biết những gì chính người hỏi xem được trong app.
+    const viewer = req.userSession!;
+    const adult = isAdult(viewer.role);
+    const tasks = FamilyDB.getTasks().filter(t => canViewTask(t, viewer)).slice(-30).map(t => ({
       id: t.id,
       title: t.title,
       status: t.status,
@@ -1966,15 +2027,15 @@ app.post("/api/assistant/chat", requireAuth, async (req: AuthRequest, res: Respo
       assigneeId: t.assigneeId,
       rewardPoints: t.rewardPoints
     }));
-    const plans = FamilyDB.getPlans().slice(-30).map(p => ({
+    const plans = FamilyDB.getPlans().filter(p => canViewPlan(p, viewer)).slice(-30).map(p => ({
       id: p.id,
       title: p.title,
       startDate: p.startDate,
       endDate: p.endDate,
       isShared: p.isShared
     }));
-    const transactions = FamilyDB.getTransactions().slice(-30).map(({ receiptImage, ...tx }) => tx);
-    const medications = FamilyDB.getMedications().map(m => ({
+    const transactions = adult ? FamilyDB.getTransactions().slice(-30).map(({ receiptImage, ...tx }) => tx) : [];
+    const medications = FamilyDB.getMedications().filter(m => adult || m.patientId === viewer.userId).map(m => ({
       id: m.id,
       name: m.name,
       dosage: m.dosage,
@@ -1995,7 +2056,9 @@ app.post("/api/assistant/chat", requireAuth, async (req: AuthRequest, res: Respo
       `Nguoi hoi: ${req.userSession?.fullName}`,
       `Tasks gan day: ${JSON.stringify(tasks)}`,
       `Lich gan day: ${JSON.stringify(plans)}`,
-      `Giao dich gan day: ${JSON.stringify(transactions)}`,
+      adult
+        ? `Giao dich gan day: ${JSON.stringify(transactions)}`
+        : "Nguoi hoi khong co quyen xem thu chi cua gia dinh: neu duoc hoi ve tien bac thi noi can hoi ba me.",
       `Lich thuoc: ${JSON.stringify(medications)}`,
       `Danh sach di cho hien tai: ${JSON.stringify(shoppingItems)}`,
       `Cau hoi: ${message}`
@@ -2289,7 +2352,7 @@ app.delete("/api/shopping/:id", requireAuth, (req: AuthRequest, res: Response) =
 
 app.get("/api/users", requireAuth, (req: AuthRequest, res: Response) => {
   const users = FamilyDB.getUsers().map(u => {
-    const { passwordHash, ...safe } = u;
+    const { passwordHash, tokenVersion, ...safe } = u;
     return safe;
   });
   res.json({ users });
@@ -2394,7 +2457,8 @@ app.post("/api/users/:id/reset-password", requireAuth, requireRole([UserRole.ADM
 
   try {
     FamilyDB.adminResetPassword(id, newPassword, session.userId, session.username);
-    res.json({ success: true });
+    // Admin tự đặt lại mật khẩu của chính mình thì máy đang dùng vẫn giữ đăng nhập.
+    res.json({ success: true, ...(id === session.userId ? { token: startSession(res, id) } : {}) });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
@@ -2403,8 +2467,8 @@ app.post("/api/users/:id/reset-password", requireAuth, requireRole([UserRole.ADM
 // --- NOTIFICATIONS ENDPOINTS ---
 
 app.get("/api/notifications", requireAuth, (req: AuthRequest, res: Response) => {
-  const userId = req.userSession!.userId;
-  const list = FamilyDB.getNotifications().filter(n => n.userId === "all" || n.userId === userId);
+  const session = req.userSession!;
+  const list = FamilyDB.getNotifications().filter(n => canViewNotification(n, session));
   res.json({ notifications: list });
 });
 
@@ -2677,7 +2741,7 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
 // Động đất gần đây trong bán kính quanh địa phương (USGS, miễn phí, không cần key).
 async function fetchQuakes(lat: number, lon: number) {
   const RADIUS_KM = 500;
-  const start = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const start = localDateKey(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
   const url = `https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&latitude=${lat}&longitude=${lon}&maxradiuskm=${RADIUS_KM}&starttime=${start}&minmagnitude=2.5&orderby=time&limit=5`;
   const r = await fetch(url);
   if (!r.ok) throw new Error(`quakes HTTP ${r.status}`);
@@ -2891,10 +2955,35 @@ async function startServer() {
     });
 
     app.use(express.static(distPath));
+    // Tệp của bản build cũ không còn: báo 404 thật, đừng trả index.html giả làm JS/CSS.
+    app.use("/assets", (_req, res) => {
+      res.status(404).type("text/plain").send("Not found");
+    });
+    app.use("/api", (_req, res) => {
+      res.status(404).json({ error: "Máy chủ không có chức năng này." });
+    });
     app.get("*", (req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
+
+  // Lỗi chưa được route nào bắt (vd: ghi đĩa thất bại, tệp gửi lên quá lớn) → luôn trả JSON
+  // để giao diện hiện được lý do thay vì tưởng đã lưu xong.
+  app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status = Number(err?.status || err?.statusCode) || 500;
+    if (status >= 500) console.error(`Lỗi ${req.method} ${req.path}:`, err);
+    if (!req.path.startsWith("/api")) {
+      res.status(status).type("text/plain").send(status === 404 ? "Not found" : "Lỗi máy chủ");
+      return;
+    }
+    res.status(status).json({
+      error: status === 413 ? "Tệp gửi lên quá lớn." : (err?.message || "Máy chủ gặp lỗi, vui lòng thử lại.")
+    });
+  });
 
   // Generate birthday + deadline reminders once at boot
   try {

@@ -12,6 +12,7 @@
 import webpush from "web-push";
 const { setVapidDetails, sendNotification } = webpush;
 import { FamilyOrganizerDB, Notification, PushSubscriptionRecord } from "../src/types.js";
+import { canViewNotification } from "./access.js";
 
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || "";
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || "";
@@ -51,7 +52,9 @@ function tabForNotification(notif: Notification): string {
 }
 
 function unreadCountFor(db: FamilyOrganizerDB, userId: string): number {
-  return db.notifications.filter(n => (n.userId === "all" || n.userId === userId) && !n.isRead).length;
+  const user = db.users.find(u => u.id === userId);
+  if (!user) return 0;
+  return db.notifications.filter(n => !n.isRead && canViewNotification(n, { userId, role: user.role })).length;
 }
 
 // Send one payload to one subscription. Returns "ok" | "dead" | "error".
@@ -78,9 +81,11 @@ export async function dispatchPush(
 ): Promise<number> {
   if (!configured) return 0;
   const subs = db.pushSubscriptions || [];
-  const targets = subs.filter(s =>
-    (notif.userId === "all" || s.userId === notif.userId) && s.userId !== excludeUserId
-  );
+  const targets = subs.filter(s => {
+    const user = db.users.find(u => u.id === s.userId);
+    return Boolean(user) && !user!.isDeleted && s.userId !== excludeUserId &&
+      canViewNotification(notif, { userId: s.userId, role: user!.role });
+  });
   if (targets.length === 0) return 0;
 
   const tab = tabForNotification(notif);

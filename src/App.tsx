@@ -58,6 +58,8 @@ import {
 } from "./types.js";
 import { Auth } from "./components/Auth.js";
 import { Avatar } from "./components/Avatar.js";
+import { ErrorBoundary } from "./components/ErrorBoundary.js";
+import { clearCachedData, endSession, getToken, setToken } from "./utils/clientSession.js";
 import { Dashboard } from "./components/Dashboard.js";
 import { Tasks } from "./components/Tasks.js";
 import { Schedules } from "./components/Schedules.js";
@@ -98,8 +100,10 @@ export default function App() {
 
   // Authentication & session status
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [authToken, setAuthToken] = useState<string | null>(() => localStorage.getItem("family_token"));
+  const [authToken, setAuthToken] = useState<string | null>(getToken);
   const [sessionInitialized, setSessionInitialized] = useState(false);
+  const [serverUnreachable, setServerUnreachable] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   
   // Theme state
   const [theme, setTheme] = useState<"light" | "dark">(() => {
@@ -398,28 +402,54 @@ export default function App() {
 
   // Authentication persistence check
   useEffect(() => {
-    const savedToken = localStorage.getItem("family_token");
-    if (savedToken) {
-      fetch(`/api/auth/me`, {
-        headers: { "Authorization": `Bearer ${savedToken}` }
-      })
-        .then(res => {
-          if (res.ok) return res.json();
-          throw new Error();
-        })
-        .then(data => {
-          setCurrentUser(data.user);
-        })
-        .catch(() => {
-          localStorage.removeItem("family_token");
+    let retryTimer: number | undefined;
+    let cancelled = false;
+
+    const renew = async (token: string) => {
+      const res = await fetch("/api/auth/renew", { method: "POST", headers: { "Authorization": `Bearer ${token}` } });
+      if (!res.ok || cancelled) return;
+      const data = await res.json();
+      if (getToken() !== token) return; // vừa đăng xuất hoặc đổi mật khẩu
+      setToken(data.token);
+      setAuthToken(data.token);
+    };
+
+    const check = async () => {
+      const savedToken = getToken();
+      if (!savedToken) {
+        setSessionInitialized(true);
+        return;
+      }
+      try {
+        const res = await fetch("/api/auth/me", { headers: { "Authorization": `Bearer ${savedToken}` } });
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 404) {
+          // Vé không còn dùng được: dọn dữ liệu của người cũ rồi mới hiện màn đăng nhập.
+          await endSession();
+          if (cancelled) return;
           setAuthToken(null);
-        })
-        .finally(() => {
-          setSessionInitialized(true);
-        });
-    } else {
-      setSessionInitialized(true);
-    }
+        } else {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (cancelled) return;
+          setCurrentUser(data.user);
+          if (data.renew) renew(savedToken).catch(() => {});
+        }
+        setServerUnreachable(false);
+        setSessionInitialized(true);
+      } catch {
+        // Mất mạng hoặc máy chủ đang khởi động lại KHÔNG phải là hết phiên: giữ đăng nhập, thử lại.
+        if (cancelled) return;
+        setServerUnreachable(true);
+        retryTimer = window.setTimeout(check, 3000);
+      }
+    };
+
+    void check();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(retryTimer);
+    };
   }, []);
 
   // Fetch functions with Bearer authentication (signed session token)
@@ -888,23 +918,28 @@ export default function App() {
 
   // Auth helper triggers
   const handleLoginSuccess = (user: User, token: string) => {
-    localStorage.setItem("family_token", token);
+    void clearCachedData().catch(() => {}); // phòng khi người trước trên máy này thoát không trọn vẹn
+    setToken(token);
     localStorage.setItem("family_active_tab", "dashboard");
     setAuthToken(token);
     setCurrentUser(user);
     setActiveTab("dashboard");
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem("family_token");
-    localStorage.removeItem("family_user_id"); // clean up legacy key
-    localStorage.removeItem("family_active_tab");
-    setAuthToken(null);
-    setCurrentUser(null);
-    if (sseRef.current) {
-      sseRef.current.close();
-      sseRef.current = null;
-    }
+  // Tải lại trang sau khi thoát để dữ liệu của người cũ không còn trong bộ nhớ app.
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    sseRef.current?.close();
+    sseRef.current = null;
+    await endSession();
+    window.location.replace("/");
+  };
+
+  // Đổi mật khẩu làm vé cũ hết hiệu lực: máy đang dùng nhận vé mới để không bị đăng xuất.
+  const adoptToken = (token?: string) => {
+    if (!token) return;
+    setToken(token);
+    setAuthToken(token);
   };
 
   const openSettingsTab = (tab: SettingsTab) => {
@@ -1238,10 +1273,12 @@ export default function App() {
     return res.json();
   };
 
-  const handlePayRecurringBill = async (id: string) => {
+  // Gửi kèm kỳ hạn đang thấy trên màn hình để bấm hai lần không trả hai kỳ.
+  const handlePayRecurringBill = async (id: string, dueDate: string) => {
     const res = await fetch(`/api/finance/recurring-bills/${id}/pay`, {
       method: "POST",
-      headers: getAuthHeader()
+      headers: { "Content-Type": "application/json", ...getAuthHeader() },
+      body: JSON.stringify({ dueDate })
     });
     if (!res.ok) {
       const data = await res.json();
@@ -1563,11 +1600,10 @@ export default function App() {
       headers: { "Content-Type": "application/json", ...getAuthHeader() },
       body: JSON.stringify(payload)
     });
-    if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error);
-    }
-    return res.json();
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    adoptToken(data.token);
+    return data;
   };
 
   const handleResetUserPassword = async (userId: string, newPassword: string) => {
@@ -1576,11 +1612,10 @@ export default function App() {
       headers: { "Content-Type": "application/json", ...getAuthHeader() },
       body: JSON.stringify({ newPassword })
     });
-    if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error);
-    }
-    return res.json();
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    adoptToken(data.token); // chỉ có khi Admin đặt lại mật khẩu của chính mình
+    return data;
   };
 
   const handleAdminUpdateUser = async (userId: string, data: any) => {
@@ -1677,12 +1712,21 @@ export default function App() {
   const unreadNotifs = notifications.filter(n => !n.isRead);
 
   // Loading window blocker
-  if (!sessionInitialized) {
+  if (!sessionInitialized || loggingOut) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4">
         <div className="space-y-4 text-center">
           <div className="relative w-12 h-12 border-4 border-slate-800 border-t-sky-500 rounded-full animate-spin mx-auto" />
-          <p className="text-slate-400 text-xs font-mono tracking-widest uppercase">Đang khởi tạo máy chủ tổ ấm...</p>
+          {serverUnreachable && !loggingOut ? (
+            <div className="space-y-1" role="status">
+              <p className="text-slate-200 text-sm font-bold">{t("session.unreachable")}</p>
+              <p className="text-slate-400 text-xs">{t("session.unreachableHint")}</p>
+            </div>
+          ) : (
+            <p className="text-slate-400 text-xs font-mono tracking-widest uppercase">
+              {loggingOut ? t("session.loggingOut") : "Đang khởi tạo máy chủ tổ ấm..."}
+            </p>
+          )}
         </div>
       </div>
     );
@@ -1717,7 +1761,7 @@ export default function App() {
       {/* PWA: offline banner */}
       {!networkOnline && (
         <div className="fixed top-0 inset-x-0 z-[70] bg-amber-500 text-slate-950 text-[11px] font-bold text-center pb-1.5 px-3 pt-[calc(env(safe-area-inset-top)_+_0.375rem)] shadow-md">
-          Đang offline — dữ liệu hiển thị là bản gần nhất, thao tác mới sẽ chờ có mạng.
+          {t("session.offlineBanner")}
         </div>
       )}
 
@@ -1962,6 +2006,7 @@ export default function App() {
               transition={{ duration: 0.15 }}
               className="min-h-full pb-[max(6rem,calc(env(safe-area-inset-bottom)+5rem))]"
             >
+              <ErrorBoundary>
               {activeTab === "dashboard" && (
                 <Dashboard
                   currentUser={currentUser}
@@ -2144,6 +2189,7 @@ export default function App() {
                   onSetHiddenCategories={handleSetHiddenCategories}
                 />
               )}
+              </ErrorBoundary>
             </motion.div>
           </AnimatePresence>
         </main>
